@@ -6,8 +6,8 @@ import swaggerUi from '@fastify/swagger-ui';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { loadConfig } from '@bme/config';
-import { createDb } from '@bme/database';
+import { loadConfig, resetConfigCache } from '@bme/config';
+import { createDb, instruments } from '@bme/database';
 import {
   demoCandles,
   demoEvidence,
@@ -17,8 +17,9 @@ import {
   demoProposals,
 } from './demo/fixtures.js';
 
-const config = loadConfig({ ...process.env, DEMO_MODE: process.env.DEMO_MODE ?? 'true' });
-const db = config.DEMO_MODE ? null : createDb(config.DATABASE_URL);
+resetConfigCache();
+const config = loadConfig();
+const db = createDb(config.DATABASE_URL);
 let databaseAvailable = false;
 let databaseHasData = false;
 
@@ -66,16 +67,10 @@ function paged<T>(items: T[], limit: number, offset: number) {
 }
 
 async function probeDatabase(): Promise<void> {
-  if (!db || config.DEMO_MODE) {
-    databaseAvailable = false;
-    databaseHasData = false;
-    return;
-  }
   try {
-    const result = await db.execute('select exists(select 1 from instruments) as exists' as never);
-    const row = (result as unknown as Array<{ exists?: boolean }>)[0];
+    const rows = await db.select({ id: instruments.id }).from(instruments).limit(1);
     databaseAvailable = true;
-    databaseHasData = row?.exists === true;
+    databaseHasData = rows.length > 0;
   } catch {
     databaseAvailable = false;
     databaseHasData = false;

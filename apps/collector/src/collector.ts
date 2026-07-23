@@ -15,8 +15,8 @@ import {
   tradeFlowBuckets,
 } from '@bme/database';
 
-const config = loadConfig({ ...process.env, DEMO_MODE: process.env.DEMO_MODE ?? 'true' });
-const db = config.DEMO_MODE ? null : createDb(config.DATABASE_URL);
+const config = loadConfig();
+const db = createDb(config.DATABASE_URL);
 const EVENT_STALE_MS = 30_000;
 
 type StreamName = 'spot' | 'futures' | 'book';
@@ -73,19 +73,27 @@ export class BinanceCollector {
 
   health() {
     const now = Date.now();
-    const streamsReady = Object.values(this.streams).every(
-      (stream) => stream.connected && stream.lastEventAt !== undefined && now - stream.lastEventAt < EVENT_STALE_MS,
-    );
-    const bookSynced = this.streams.book.connected && this.streams.book.lastEventAt !== undefined;
-    const clockHealthy = this.clockDriftMs === undefined || Math.abs(this.clockDriftMs) < 5_000;
+    const spotFresh =
+      this.streams.spot.connected &&
+      this.streams.spot.lastEventAt !== undefined &&
+      now - this.streams.spot.lastEventAt < EVENT_STALE_MS;
+    const futuresFresh =
+      this.streams.futures.connected &&
+      this.streams.futures.lastEventAt !== undefined &&
+      now - this.streams.futures.lastEventAt < Math.max(EVENT_STALE_MS, config.OPEN_INTEREST_POLL_INTERVAL_MS * 2);
+    const bookFresh =
+      this.streams.book.connected &&
+      this.streams.book.lastEventAt !== undefined &&
+      now - this.streams.book.lastEventAt < Math.max(EVENT_STALE_MS, config.ORDER_BOOK_SNAPSHOT_INTERVAL_MS * 5);
+    const clockHealthy = this.clockDriftMs === undefined || Math.abs(this.clockDriftMs) < 15_000;
     return {
       live: !this.stopping,
-      ready: config.DEMO_MODE || (streamsReady && this.dbHealthy && clockHealthy && bookSynced),
+      ready: config.DEMO_MODE || (spotFresh && futuresFresh && bookFresh && this.dbHealthy && clockHealthy),
       demo: config.DEMO_MODE,
       database: this.dbHealthy,
       clockDriftMs: this.clockDriftMs,
       streams: this.streams,
-      bookSynced,
+      bookSynced: bookFresh,
     };
   }
 
