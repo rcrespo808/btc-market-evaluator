@@ -4,7 +4,7 @@ import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import websocket from '@fastify/websocket';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq } from 'drizzle-orm';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { loadConfig, resetConfigCache } from '@bme/config';
@@ -12,9 +12,13 @@ import {
   candles,
   createDb,
   derivativesSnapshots,
+  evaluationEvidence,
+  evaluationOutcomes,
   fundingRates,
   instruments,
+  marketStateEvaluations,
   openInterestSnapshots,
+  positionProposals,
 } from '@bme/database';
 import {
   demoCandles,
@@ -73,6 +77,42 @@ function parse<T extends z.ZodTypeAny>(
 
 function paged<T>(items: T[], limit: number, offset: number) {
   return { items: items.slice(offset, offset + limit), limit, offset, total: items.length };
+}
+
+function serialize<T>(value: T): T {
+  if (value instanceof Date) return value.toISOString() as T;
+  if (Array.isArray(value)) return value.map(serialize) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, serialize(item)])) as T;
+  }
+  return value;
+}
+
+function syntheticNoTrade(ticker: Awaited<ReturnType<typeof liveTicker>>) {
+  return {
+    id: 'live-insufficient-data',
+    evaluatedAt: new Date().toISOString(),
+    engineVersion: 'pending',
+    structuralRegime: 'insufficient_data',
+    tacticalCondition: 'indeterminate',
+    positioningState: 'balanced',
+    flowState: 'balanced',
+    volatilityState: 'quiet',
+    liquidityState: 'unknown',
+    tradeability: 'insufficient_data',
+    structureScore: 0,
+    flowScore: 0,
+    pressureScore: 0,
+    temperatureScore: 0,
+    confidenceScore: 0,
+    confidenceBand: 'very_low',
+    dataQualityScore: 0,
+    summary: 'Live prices are available, but no persisted market evaluation exists yet.',
+    dimensions: {},
+    scenarios: {},
+    expiresAt: null,
+    symbol: ticker.symbol,
+  };
 }
 
 async function probeDatabase(): Promise<void> {
@@ -210,34 +250,97 @@ async function main() {
       });
       api.get('/instruments/BTCUSDT', async () => envelope(demoInstrument));
 
-      api.get('/market-state/current', async () => envelope(demoMarketStates.at(-1)));
+      api.get('/market-state/current', async () => {
+        if (config.DEMO_MODE) return envelope(demoMarketStates.at(-1));
+        const rows = await db
+          .select({ evaluation: marketStateEvaluations, symbol: instruments.symbol })
+          .from(marketStateEvaluations)
+          .innerJoin(instruments, eq(instruments.id, marketStateEvaluations.instrumentId))
+          .where(eq(instruments.symbol, 'BTCUSDT'))
+          .orderBy(desc(marketStateEvaluations.evaluatedAt))
+          .limit(1);
+        return envelope(rows[0] ? serialize({ ...rows[0].evaluation, symbol: rows[0].symbol }) : syntheticNoTrade(await liveTicker()));
+      });
       api.get('/market-state/history', async (request, reply) => {
         const query = parse(marketQuerySchema, request.query, reply);
-        return query && envelope(paged([...demoMarketStates].reverse(), query.limit, query.offset));
+        if (!query) return;
+        if (config.DEMO_MODE) return envelope(paged([...demoMarketStates].reverse(), query.limit, query.offset));
+        const rows = await db
+          .select({ evaluation: marketStateEvaluations, symbol: instruments.symbol })
+          .from(marketStateEvaluations)
+          .innerJoin(instruments, eq(instruments.id, marketStateEvaluations.instrumentId))
+          .where(eq(instruments.symbol, query.symbol))
+          .orderBy(desc(marketStateEvaluations.evaluatedAt))
+          .limit(query.limit)
+          .offset(query.offset);
+        const countRows = await db.select({ total: count() }).from(marketStateEvaluations)
+          .innerJoin(instruments, eq(instruments.id, marketStateEvaluations.instrumentId))
+          .where(eq(instruments.symbol, query.symbol));
+        return envelope({ items: rows.map((row) => serialize({ ...row.evaluation, symbol: row.symbol })), limit: query.limit, offset: query.offset, total: Number(countRows[0]?.total ?? 0) });
       });
       api.get('/market-state/:id', async (request, reply) => {
         const params = parse(idSchema, request.params, reply);
         if (!params) return;
+        if (!config.DEMO_MODE) {
+          const rows = await db.select({ evaluation: marketStateEvaluations, symbol: instruments.symbol })
+            .from(marketStateEvaluations).innerJoin(instruments, eq(instruments.id, marketStateEvaluations.instrumentId))
+            .where(eq(marketStateEvaluations.id, params.id)).limit(1);
+          return rows[0]
+            ? envelope(serialize({ ...rows[0].evaluation, symbol: rows[0].symbol }))
+            : reply.code(404).send({ error: 'NOT_FOUND', message: 'Market state not found.' });
+        }
         const value = demoMarketStates.find((item) => item.id === params.id);
         return value ? envelope(value) : reply.code(404).send({ error: 'NOT_FOUND', message: 'Market state not found.' });
       });
 
-      api.get('/proposals/current', async () =>
-        envelope(demoProposals[0] ?? { direction: 'none', status: 'no_trade', setupType: 'no_trade' }),
-      );
+      api.get('/proposals/current', async () => {
+        if (config.DEMO_MODE) return envelope(demoProposals[0] ?? { direction: 'none', status: 'no_trade', setupType: 'no_trade' });
+        const rows = await db.select({ proposal: positionProposals, evaluation: marketStateEvaluations })
+          .from(positionProposals).innerJoin(marketStateEvaluations, eq(marketStateEvaluations.id, positionProposals.marketStateEvaluationId))
+          .innerJoin(instruments, eq(instruments.id, marketStateEvaluations.instrumentId))
+          .where(eq(instruments.symbol, 'BTCUSDT')).orderBy(desc(positionProposals.createdAt)).limit(1);
+        return envelope(rows[0] ? serialize({ ...rows[0].proposal, evaluation: rows[0].evaluation }) : {
+          direction: 'none', status: 'no_trade', setupType: 'no_trade', abstentionReason: 'No persisted proposal exists yet.',
+        });
+      });
       api.get('/proposals/history', async (request, reply) => {
         const query = parse(marketQuerySchema, request.query, reply);
-        return query && envelope(paged([...demoProposals].reverse(), query.limit, query.offset));
+        if (!query) return;
+        if (config.DEMO_MODE) return envelope(paged([...demoProposals].reverse(), query.limit, query.offset));
+        const rows = await db.select({ proposal: positionProposals, evaluation: marketStateEvaluations })
+          .from(positionProposals).innerJoin(marketStateEvaluations, eq(marketStateEvaluations.id, positionProposals.marketStateEvaluationId))
+          .innerJoin(instruments, eq(instruments.id, marketStateEvaluations.instrumentId))
+          .where(eq(instruments.symbol, query.symbol)).orderBy(desc(positionProposals.createdAt)).limit(query.limit).offset(query.offset);
+        const countRows = await db.select({ total: count() }).from(positionProposals)
+          .innerJoin(marketStateEvaluations, eq(marketStateEvaluations.id, positionProposals.marketStateEvaluationId))
+          .innerJoin(instruments, eq(instruments.id, marketStateEvaluations.instrumentId)).where(eq(instruments.symbol, query.symbol));
+        return envelope({ items: rows.map((row) => serialize({ ...row.proposal, evaluation: row.evaluation })), limit: query.limit, offset: query.offset, total: Number(countRows[0]?.total ?? 0) });
       });
       api.get('/proposals/:id', async (request, reply) => {
         const params = parse(idSchema, request.params, reply);
         if (!params) return;
+        if (!config.DEMO_MODE) {
+          const rows = await db.select({ proposal: positionProposals, evaluation: marketStateEvaluations })
+            .from(positionProposals).innerJoin(marketStateEvaluations, eq(marketStateEvaluations.id, positionProposals.marketStateEvaluationId))
+            .where(eq(positionProposals.id, params.id)).limit(1);
+          return rows[0]
+            ? envelope(serialize({ ...rows[0].proposal, evaluation: rows[0].evaluation }))
+            : reply.code(404).send({ error: 'NOT_FOUND', message: 'Proposal not found.' });
+        }
         const value = demoProposals.find((item) => item.id === params.id);
         return value ? envelope(value) : reply.code(404).send({ error: 'NOT_FOUND', message: 'Proposal not found.' });
       });
       api.get('/proposals/:id/evidence', async (request, reply) => {
         const params = parse(idSchema, request.params, reply);
         if (!params) return;
+        if (!config.DEMO_MODE) {
+          const rows = await db.select().from(evaluationEvidence).where(eq(evaluationEvidence.proposalId, params.id));
+          const proposal = await db.select({ id: positionProposals.id }).from(positionProposals)
+            .where(eq(positionProposals.id, params.id)).limit(1);
+          return proposal[0]
+            ? envelope(serialize(rows))
+            : reply.code(404).send({ error: 'NOT_FOUND', message: 'Proposal not found.' });
+        }
         return demoProposals.some((item) => item.id === params.id)
           ? envelope(demoEvidence(params.id))
           : reply.code(404).send({ error: 'NOT_FOUND', message: 'Proposal not found.' });
@@ -245,6 +348,13 @@ async function main() {
       api.get('/proposals/:id/outcome', async (request, reply) => {
         const params = parse(idSchema, request.params, reply);
         if (!params) return;
+        if (!config.DEMO_MODE) {
+          const rows = await db.select().from(evaluationOutcomes).where(eq(evaluationOutcomes.proposalId, params.id))
+            .orderBy(desc(evaluationOutcomes.updatedAt)).limit(1);
+          return rows[0]
+            ? envelope(serialize(rows[0]))
+            : reply.code(404).send({ error: 'NOT_FOUND', message: 'Proposal outcome not found.' });
+        }
         return demoProposals.some((item) => item.id === params.id)
           ? envelope(demoOutcome(params.id))
           : reply.code(404).send({ error: 'NOT_FOUND', message: 'Proposal not found.' });

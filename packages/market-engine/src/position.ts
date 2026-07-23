@@ -238,7 +238,7 @@ export function evaluatePosition(
     liquidationExhaustion(input.candles, features),
   ].filter((candidate): candidate is Candidate => candidate !== null);
   const candidate = candidates[0];
-  const noTrade = (reason: string): PositionProposal => ({
+  const noTrade = (reason: string, candidateHint?: Candidate): PositionProposal => ({
     version: '0.1.0',
     createdAt: now,
     expiresAt: now + EngineThresholds.proposalTtlMs,
@@ -250,11 +250,92 @@ export function evaluatePosition(
     targets: [],
     rewardRisk: null,
     leverage: 'avoid_leverage',
-    riskClass: 'extreme',
-    confidence: { score: 0, band: 'very_low', disclaimer: CONFIDENCE_DISCLAIMER },
-    evidence: [],
-    contradictingEvidence: [],
-    alternativeScenario: 'Re-evaluate after new structure forms.',
+    riskClass: features.dataQuality.score < 50 ? 'extreme' : 'elevated',
+    confidence: {
+      score: Math.max(0, Math.min(100, Math.round(features.dataQuality.score * 0.6))),
+      band:
+        features.dataQuality.score < 40
+          ? 'very_low'
+          : features.dataQuality.score < 60
+            ? 'low'
+            : 'moderate',
+      disclaimer: CONFIDENCE_DISCLAIMER,
+    },
+    evidence: [
+      {
+        category: 'structure',
+        timeframe: 'multi',
+        signal: state.structure.label,
+        rawValue: state.structure.score,
+        normalizedScore: state.structure.score,
+        weight: 1,
+        contribution: state.structure.score,
+        supportsProposal: true,
+        explanation: `${state.structure.explanation} Support: ${state.structure.supportingSignal}`,
+      },
+      {
+        category: 'flow',
+        timeframe: 'multi',
+        signal: state.flow.label,
+        rawValue: state.flow.score,
+        normalizedScore: state.flow.score,
+        weight: 0.8,
+        contribution: state.flow.score * 0.8,
+        supportsProposal: true,
+        explanation: `${state.flow.explanation} Support: ${state.flow.supportingSignal}`,
+      },
+      ...(candidateHint
+        ? [
+            {
+              category: 'setup',
+              timeframe: 'current',
+              signal: candidateHint.setup,
+              rawValue: candidateHint.entry,
+              normalizedScore: 40,
+              weight: 0.5,
+              contribution: 20,
+              supportsProposal: true,
+              explanation: `Candidate considered then rejected: ${candidateHint.rationale}`,
+            },
+          ]
+        : []),
+    ],
+    contradictingEvidence: [
+      {
+        category: 'pressure',
+        timeframe: 'multi',
+        signal: state.pressure.label,
+        rawValue: state.pressure.score,
+        normalizedScore: state.pressure.score,
+        weight: 1,
+        contribution: -Math.abs(state.pressure.score),
+        supportsProposal: false,
+        explanation: `${state.pressure.explanation} Contradicts: ${state.pressure.contradictingSignal}`,
+      },
+      {
+        category: 'temperature',
+        timeframe: 'multi',
+        signal: state.temperature.state,
+        rawValue: state.temperature.score,
+        normalizedScore: state.temperature.score,
+        weight: 1,
+        contribution: -Math.abs(state.temperature.score),
+        supportsProposal: false,
+        explanation: `${state.temperature.explanation} Risk multiplier ${state.temperature.riskMultiplier}.`,
+      },
+      {
+        category: 'risk',
+        timeframe: 'current',
+        signal: 'abstention',
+        rawValue: reason,
+        normalizedScore: 0,
+        weight: 1.2,
+        contribution: -50,
+        supportsProposal: false,
+        explanation: reason,
+      },
+    ],
+    alternativeScenario: 'Re-evaluate after new structure forms or risk conditions normalize.',
     abstentionReason: reason,
   });
   if (!candidate) return noTrade('No recognized setup with a structural invalidation.');
@@ -293,7 +374,7 @@ export function evaluatePosition(
     ]
       .filter(Boolean)
       .join('; ');
-    return noTrade(reasons || 'Risk controls rejected the setup.');
+    return noTrade(reasons || 'Risk controls rejected the setup.', candidate);
   }
   const model = confidence(features, state, candidate);
   const leverage =

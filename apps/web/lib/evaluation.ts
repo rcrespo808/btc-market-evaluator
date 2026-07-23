@@ -248,7 +248,7 @@ export async function loadEvaluation(id?: string): Promise<Evaluation> {
           proposal: {
             ...demoEvaluation.proposal,
             reason:
-              'Live market prices are connected. Full engine evaluations are not persisted yet, so tradeability remains abstain.',
+              'Live market prices are connected, but the evaluation API request failed. Showing prices only.',
           },
         };
       }
@@ -265,6 +265,25 @@ function mapApiToEvaluation(
   evidence: Array<Record<string, unknown>>,
   id: string,
 ): Evaluation {
+  const liveDimensions =
+    state.dimensions && typeof state.dimensions === 'object' && !Array.isArray(state.dimensions)
+      ? (state.dimensions as Record<string, Record<string, unknown>>)
+      : {};
+  const dimensions = (['structure', 'flow', 'pressure', 'temperature'] as const)
+    .map((key) => {
+      const dimension = liveDimensions[key];
+      if (!dimension) return null;
+      return {
+        key: key.charAt(0).toUpperCase() + key.slice(1),
+        score: Number(dimension.score ?? 0),
+        label: String(dimension.label ?? key),
+        direction: (dimension.direction as Direction) ?? 'neutral',
+        explanation: String(dimension.explanation ?? ''),
+        support: String(dimension.supportingSignal ?? ''),
+        contradict: String(dimension.contradictingSignal ?? ''),
+      } satisfies Dimension;
+    })
+    .filter((dimension): dimension is Dimension => dimension !== null);
   const supports = evidence
     .filter((e) => e.supportsProposal === true)
     .map((e) => ({
@@ -291,6 +310,7 @@ function mapApiToEvaluation(
     volatility: String(state.volatilityState ?? demoEvaluation.volatility),
     tradeability: String(state.tradeability ?? demoEvaluation.tradeability),
     confidence: Number(state.confidenceScore ?? demoEvaluation.confidence),
+    dimensions: dimensions.length ? dimensions : demoEvaluation.dimensions,
     proposal: {
       direction: (proposal.direction as Evaluation['proposal']['direction']) ?? 'none',
       status: String(proposal.status ?? 'no_trade'),
