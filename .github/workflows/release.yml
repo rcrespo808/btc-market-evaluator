@@ -30,7 +30,7 @@ jobs:
       DIRECT_URL: postgresql://bme:bme@localhost:5432/btc_market_evaluator
       DEMO_MODE: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.0
