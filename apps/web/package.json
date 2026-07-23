@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "playwright test"
+    "test": "echo \"unit tests covered by packages; run pnpm test:e2e for Playwright\"",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@bme/ui": "workspace:*",

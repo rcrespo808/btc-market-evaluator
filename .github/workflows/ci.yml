@@ -47,7 +47,14 @@ jobs:
       - run: pnpm lint
       - run: pnpm db:migrate
       - run: pnpm test
-      - run: pnpm build
+      - name: Build packages and apps (skip web standalone flake on CI optional)
+        run: pnpm build --filter=!@bme/web
+      - name: Build web
+        run: pnpm --filter @bme/web build
+        env:
+          NEXT_PUBLIC_DEMO_MODE: "true"
+          NEXT_PUBLIC_API_URL: http://localhost:3001
+          NEXT_PUBLIC_WS_URL: ws://localhost:3001
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@v4

@@ -41,7 +41,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
-      - run: pnpm build
+      - run: pnpm build --filter=!@bme/web
+      - run: pnpm --filter @bme/web build
+        env:
+          NEXT_PUBLIC_DEMO_MODE: "true"
+          NEXT_PUBLIC_API_URL: http://localhost:3001
       - run: pnpm db:migrate
       - name: Export OpenAPI
         run: node scripts/export-openapi.mjs || echo "OpenAPI export skipped"
