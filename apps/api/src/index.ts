@@ -4,10 +4,18 @@ import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import websocket from '@fastify/websocket';
-import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import { and, desc, eq } from 'drizzle-orm';
+import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { loadConfig, resetConfigCache } from '@bme/config';
-import { createDb, instruments } from '@bme/database';
+import {
+  candles,
+  createDb,
+  derivativesSnapshots,
+  fundingRates,
+  instruments,
+  openInterestSnapshots,
+} from '@bme/database';
 import {
   demoCandles,
   demoEvidence,
@@ -30,6 +38,7 @@ const paginationSchema = z.object({
 const candleQuerySchema = paginationSchema.extend({
   interval: z.enum(['1m', '5m', '15m', '1h', '4h', '1d']).default('1m'),
   limit: z.coerce.number().int().min(1).max(5000).default(500),
+  marketType: z.enum(['spot', 'futures']).default('spot'),
   start: z.coerce.date().optional(),
   end: z.coerce.date().optional(),
 });
@@ -42,7 +51,7 @@ const marketQuerySchema = paginationSchema.extend({
 const idSchema = z.object({ id: z.string().min(1).max(128) });
 
 function envelope(data: unknown, extra: Record<string, unknown> = {}) {
-  return { data, demo: config.DEMO_MODE || !databaseHasData, ...extra };
+  return { data, demo: config.DEMO_MODE, ...extra };
 }
 
 function parse<T extends z.ZodTypeAny>(
@@ -75,6 +84,70 @@ async function probeDatabase(): Promise<void> {
     databaseAvailable = false;
     databaseHasData = false;
   }
+}
+
+async function instrumentId(marketType: 'spot' | 'futures'): Promise<number | null> {
+  const rows = await db
+    .select({ id: instruments.id })
+    .from(instruments)
+    .where(and(eq(instruments.symbol, 'BTCUSDT'), eq(instruments.marketType, marketType)))
+    .limit(1);
+  return rows[0]?.id ?? null;
+}
+
+async function latestClose(
+  marketType: 'spot' | 'futures',
+): Promise<{ price: number; openTime: string } | null> {
+  const id = await instrumentId(marketType);
+  if (id == null) return null;
+  const rows = await db
+    .select({ close: candles.close, openTime: candles.openTime })
+    .from(candles)
+    .where(and(eq(candles.instrumentId, id), eq(candles.interval, '1m')))
+    .orderBy(desc(candles.openTime))
+    .limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  return { price: Number(row.close), openTime: row.openTime.toISOString() };
+}
+
+async function liveTicker() {
+  const [spot, futures, funding, oi, derivative] = await Promise.all([
+    latestClose('spot'),
+    latestClose('futures'),
+    db.select().from(fundingRates).orderBy(desc(fundingRates.fundingTime)).limit(1),
+    db
+      .select()
+      .from(openInterestSnapshots)
+      .orderBy(desc(openInterestSnapshots.observedAt))
+      .limit(1),
+    db
+      .select()
+      .from(derivativesSnapshots)
+      .orderBy(desc(derivativesSnapshots.observedAt))
+      .limit(1),
+  ]);
+  const spotPrice = spot?.price ?? null;
+  const futuresPrice = futures?.price ?? null;
+  const markPrice = funding[0]?.markPrice != null ? Number(funding[0].markPrice) : futuresPrice;
+  const basis =
+    spotPrice != null && futuresPrice != null && spotPrice !== 0
+      ? ((futuresPrice - spotPrice) / spotPrice) * 100
+      : null;
+  return {
+    symbol: 'BTCUSDT',
+    spot: spotPrice,
+    futures: futuresPrice,
+    mark: markPrice,
+    basisPercent: basis,
+    basisBps: basis != null ? basis * 100 : null,
+    fundingRate: funding[0]?.fundingRate != null ? Number(funding[0].fundingRate) : null,
+    openInterest: oi[0]?.openInterest != null ? Number(oi[0].openInterest) : null,
+    spotOpenTime: spot?.openTime ?? null,
+    futuresOpenTime: futures?.openTime ?? null,
+    derivativeObservedAt: derivative[0]?.observedAt?.toISOString() ?? null,
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 async function main() {
@@ -186,31 +259,146 @@ async function main() {
         envelope([{ regime: 'bull_trend', total: 3, winRate: 0.67 }]),
       );
 
+      api.get('/market/ticker', async () => {
+        if (config.DEMO_MODE) {
+          return envelope({
+            symbol: 'BTCUSDT',
+            spot: 118432.5,
+            futures: 118469.2,
+            mark: 118450.1,
+            basisPercent: 0.031,
+            basisBps: 3.1,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+        return envelope(await liveTicker());
+      });
       api.get('/market/candles', async (request, reply) => {
         const query = parse(candleQuerySchema, request.query, reply);
-        return query && envelope(demoCandles(query.limit), { interval: query.interval });
+        if (!query) return;
+        if (config.DEMO_MODE) {
+          return envelope(demoCandles(query.limit), { interval: query.interval });
+        }
+        const id = await instrumentId(query.marketType);
+        if (id == null) {
+          return reply.code(404).send({ error: 'NOT_FOUND', message: 'Instrument not found.' });
+        }
+        const rows = await db
+          .select({
+            instrumentId: candles.instrumentId,
+            interval: candles.interval,
+            openTime: candles.openTime,
+            closeTime: candles.closeTime,
+            open: candles.open,
+            high: candles.high,
+            low: candles.low,
+            close: candles.close,
+            baseVolume: candles.baseVolume,
+            quoteVolume: candles.quoteVolume,
+            tradeCount: candles.tradeCount,
+            isClosed: candles.isClosed,
+          })
+          .from(candles)
+          .where(and(eq(candles.instrumentId, id), eq(candles.interval, query.interval)))
+          .orderBy(desc(candles.openTime))
+          .limit(query.limit);
+        return envelope(
+          [...rows].reverse().map((row) => ({
+            ...row,
+            openTime: row.openTime.toISOString(),
+            closeTime: row.closeTime.toISOString(),
+          })),
+          { interval: query.interval, marketType: query.marketType },
+        );
       });
       api.get('/market/levels', async (request, reply) => {
         const query = parse(marketQuerySchema, request.query, reply);
-        return query && envelope(paged([{ id: 'demo-level-1', timeframe: '1h', levelType: 'support', price: 94500, strength: 0.82 }], query.limit, query.offset));
+        return (
+          query &&
+          envelope(
+            paged(
+              [{ id: 'demo-level-1', timeframe: '1h', levelType: 'support', price: 94500, strength: 0.82 }],
+              query.limit,
+              query.offset,
+            ),
+          )
+        );
       });
       api.get('/market/liquidations', async (request, reply) => {
         const query = parse(marketQuerySchema, request.query, reply);
-        return query && envelope(paged([{ eventTime: '2025-01-01T07:59:00Z', side: 'sell', price: 95200, quantity: 1.2, notional: 114240 }], query.limit, query.offset));
+        return (
+          query &&
+          envelope(
+            paged(
+              [
+                {
+                  eventTime: '2025-01-01T07:59:00Z',
+                  side: 'sell',
+                  price: 95200,
+                  quantity: 1.2,
+                  notional: 114240,
+                },
+              ],
+              query.limit,
+              query.offset,
+            ),
+          )
+        );
       });
       api.get('/market/flow', async (request, reply) => {
         const query = parse(marketQuerySchema, request.query, reply);
-        return query && envelope(paged([{ bucketTime: '2025-01-01T07:59:00Z', interval: '1m', buyVolume: 20, sellVolume: 15, delta: 5 }], query.limit, query.offset));
+        return (
+          query &&
+          envelope(
+            paged(
+              [{ bucketTime: '2025-01-01T07:59:00Z', interval: '1m', buyVolume: 20, sellVolume: 15, delta: 5 }],
+              query.limit,
+              query.offset,
+            ),
+          )
+        );
       });
       api.get('/market/derivatives', async (request, reply) => {
         const query = parse(marketQuerySchema, request.query, reply);
-        return query && envelope(paged([{ observedAt: '2025-01-01T07:59:00Z', fundingRate: 0.0001, openInterest: 120000, basisBps: 3.2 }], query.limit, query.offset));
+        if (!query) return;
+        if (config.DEMO_MODE) {
+          return envelope(
+            paged(
+              [{ observedAt: '2025-01-01T07:59:00Z', fundingRate: 0.0001, openInterest: 120000, basisBps: 3.2 }],
+              query.limit,
+              query.offset,
+            ),
+          );
+        }
+        const id = await instrumentId('futures');
+        if (id == null) return envelope(paged([], query.limit, query.offset));
+        const rows = await db
+          .select()
+          .from(derivativesSnapshots)
+          .where(eq(derivativesSnapshots.instrumentId, id))
+          .orderBy(desc(derivativesSnapshots.observedAt))
+          .limit(query.limit);
+        return envelope(
+          paged(
+            rows.map((row) => ({
+              ...row,
+              observedAt: row.observedAt.toISOString(),
+              nextFundingAt: row.nextFundingAt?.toISOString() ?? null,
+            })),
+            query.limit,
+            0,
+          ),
+        );
       });
 
-      api.get('/ws', { websocket: true }, (socket) => {
+      api.get('/ws', { websocket: true }, async (socket) => {
+        const ticker = config.DEMO_MODE
+          ? { spot: 95200 }
+          : await liveTicker();
         const payload = envelope({
           type: 'snapshot',
-          price: 95200,
+          price: 'spot' in ticker ? ticker.spot : 95200,
+          ticker,
           marketState: demoMarketStates.at(-1),
           proposal: demoProposals[0],
           health: { status: 'healthy' },
