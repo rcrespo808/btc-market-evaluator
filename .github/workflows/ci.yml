@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: bme
+          POSTGRES_PASSWORD: bme
+          POSTGRES_DB: btc_market_evaluator
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bme -d btc_market_evaluator"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://bme:bme@localhost:5432/btc_market_evaluator
+      DIRECT_URL: postgresql://bme:bme@localhost:5432/btc_market_evaluator
+      DEMO_MODE: "true"
+      NODE_ENV: test
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm db:migrate
+      - run: pnpm test
+      - run: pnpm build
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: "**/coverage"
+          if-no-files-found: ignore
+
+  docker:
+    if: github.ref == 'refs/heads/main'
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker images
+        run: |
+          docker build -f docker/Dockerfile.api -t bme-api:ci .
+          docker build -f docker/Dockerfile.collector -t bme-collector:ci .
+          docker build -f docker/Dockerfile.web -t bme-web:ci .

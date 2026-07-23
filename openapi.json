@@ -1,0 +1,20 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "BTC Market Evaluator API",
+    "version": "0.1.0",
+    "description": "Analytical Bitcoin market evaluation API. Does not execute trades or access user accounts."
+  },
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "summary": "Health",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    }
+  }
+}

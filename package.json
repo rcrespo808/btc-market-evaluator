@@ -1,0 +1,37 @@
+{
+  "name": "btc-market-evaluator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bitcoin-only market analysis platform — analytical evaluations, not automated trading",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:unit": "turbo run test --filter=./packages/*",
+    "test:e2e": "pnpm --filter @bme/web exec playwright test",
+    "db:generate": "pnpm --filter @bme/database generate",
+    "db:migrate": "pnpm --filter @bme/database migrate",
+    "db:studio": "pnpm --filter @bme/database studio",
+    "backfill:candles": "pnpm --filter @bme/collector backfill:candles",
+    "backfill:funding": "pnpm --filter @bme/collector backfill:funding",
+    "backfill:open-interest": "pnpm --filter @bme/collector backfill:open-interest",
+    "reconcile:candles": "pnpm --filter @bme/collector reconcile:candles",
+    "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md,yml,yaml}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md,yml,yaml}\"",
+    "clean": "turbo run clean && rimraf node_modules"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "prettier": "^3.4.2",
+    "rimraf": "^6.0.1",
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

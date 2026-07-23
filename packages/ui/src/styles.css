@@ -1,0 +1,26 @@
+:root {
+  --bme-bg: #0a1017;
+  --bme-surface: #101923;
+  --bme-surface-raised: #15212d;
+  --bme-border: #263746;
+  --bme-text: #edf3f7;
+  --bme-muted: #9caeba;
+  --bme-positive: #70c6a7;
+  --bme-negative: #df8e91;
+  --bme-warning: #d9b46f;
+  --bme-info: #82b5cf;
+  --bme-radius: 8px;
+  --bme-shadow: 0 12px 30px rgba(0, 0, 0, .2);
+}
+
+* { box-sizing: border-box; }
+.bme-card { background: var(--bme-surface); border: 1px solid var(--bme-border); border-radius: var(--bme-radius); box-shadow: var(--bme-shadow); }
+.bme-panel { padding: 18px; min-width: 0; }
+.bme-panel__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.bme-panel h2 { margin: 0; color: var(--bme-text); font-size: .94rem; letter-spacing: .02em; }
+.bme-eyebrow { margin: 0 0 5px; color: var(--bme-muted); font: 600 .67rem/1.1 var(--font-mono, monospace); letter-spacing: .11em; text-transform: uppercase; }
+.bme-badge { display: inline-flex; align-items: center; min-height: 24px; padding: 3px 8px; border: 1px solid currentColor; border-radius: 999px; font: 600 .68rem/1 var(--font-mono, monospace); letter-spacing: .04em; text-transform: uppercase; }
+.bme-badge--neutral { color: var(--bme-muted); }.bme-badge--positive { color: var(--bme-positive); }.bme-badge--negative { color: var(--bme-negative); }.bme-badge--warning { color: var(--bme-warning); }.bme-badge--info { color: var(--bme-info); }
+.bme-status { display: inline-flex; align-items: center; gap: 7px; color: var(--bme-muted); font: 500 .72rem/1.2 var(--font-mono, monospace); }
+.bme-status__dot { display: block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }.bme-status--positive { color: var(--bme-positive); }.bme-status--negative { color: var(--bme-negative); }.bme-status--warning { color: var(--bme-warning); }.bme-status--info { color: var(--bme-info); }
+.bme-score { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; }.bme-score__track { position: relative; height: 6px; overflow: hidden; border-radius: 4px; background: #263746; }.bme-score__midpoint { position: absolute; inset: 0 auto 0 50%; width: 1px; background: #6e7f8c; }.bme-score__fill { position: absolute; top: 0; bottom: 0; border-radius: inherit; }.bme-score__fill--positive { background: var(--bme-positive); }.bme-score__fill--negative { background: var(--bme-negative); }.bme-score__fill--neutral { background: var(--bme-info); }.bme-score__value { color: var(--bme-text); font: 600 .74rem/1 var(--font-mono, monospace); }

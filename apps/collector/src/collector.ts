@@ -1,0 +1,266 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { eq, sql } from 'drizzle-orm';
+import { loadConfig } from '@bme/config';
+import {
+  candles,
+  collectorHealth,
+  createDb,
+  derivativesSnapshots,
+  fundingRates,
+  instruments,
+  liquidationEvents,
+  openInterestSnapshots,
+  orderBookFeatures,
+  rawTrades,
+  tradeFlowBuckets,
+} from '@bme/database';
+
+const config = loadConfig({ ...process.env, DEMO_MODE: process.env.DEMO_MODE ?? 'true' });
+const db = config.DEMO_MODE ? null : createDb(config.DATABASE_URL);
+const EVENT_STALE_MS = 30_000;
+
+type StreamName = 'spot' | 'futures' | 'book';
+type StreamState = { connected: boolean; lastEventAt?: number; lastWriteAt?: number; error?: string };
+
+function log(level: 'info' | 'warn' | 'error', message: string, details: Record<string, unknown> = {}) {
+  process.stdout.write(`${JSON.stringify({ level, message, service: 'collector', at: new Date().toISOString(), ...details })}\n`);
+}
+
+export class BinanceCollector {
+  private readonly streams: Record<StreamName, StreamState> = {
+    spot: { connected: false },
+    futures: { connected: false },
+    book: { connected: false },
+  };
+  private timerHandles: NodeJS.Timeout[] = [];
+  private stopping = false;
+  private lastEvaluationAt = 0;
+  private instrumentId: number | undefined;
+  private dbHealthy = false;
+  private clockDriftMs: number | undefined;
+
+  async start() {
+    if (config.DEMO_MODE) {
+      for (const state of Object.values(this.streams)) {
+        state.connected = true;
+        state.lastEventAt = Date.now();
+      }
+      this.dbHealthy = true;
+      log('info', 'demo collector started');
+      return;
+    }
+
+    await this.ensureInstrument();
+    await this.pollSpot();
+    await this.pollFutures();
+    this.timerHandles = [
+      setInterval(() => void this.pollSpot(), 1_000),
+      setInterval(() => void this.pollFutures(), config.OPEN_INTEREST_POLL_INTERVAL_MS),
+      setInterval(() => void this.captureBookFeatures(), config.ORDER_BOOK_SNAPSHOT_INTERVAL_MS),
+      setInterval(() => void this.runScheduledEvaluation(), config.EVALUATION_INTERVAL_MS),
+      setInterval(() => void this.cleanupRetention(), 24 * 60 * 60 * 1_000),
+    ];
+    log('info', 'binance collectors started', { symbol: 'BTCUSDT' });
+  }
+
+  async stop() {
+    this.stopping = true;
+    this.timerHandles.forEach(clearInterval);
+    this.timerHandles = [];
+    await this.writeHealth();
+    log('info', 'collector stopped');
+  }
+
+  health() {
+    const now = Date.now();
+    const streamsReady = Object.values(this.streams).every(
+      (stream) => stream.connected && stream.lastEventAt !== undefined && now - stream.lastEventAt < EVENT_STALE_MS,
+    );
+    const bookSynced = this.streams.book.connected && this.streams.book.lastEventAt !== undefined;
+    const clockHealthy = this.clockDriftMs === undefined || Math.abs(this.clockDriftMs) < 5_000;
+    return {
+      live: !this.stopping,
+      ready: config.DEMO_MODE || (streamsReady && this.dbHealthy && clockHealthy && bookSynced),
+      demo: config.DEMO_MODE,
+      database: this.dbHealthy,
+      clockDriftMs: this.clockDriftMs,
+      streams: this.streams,
+      bookSynced,
+    };
+  }
+
+  async requestReevaluation(reason: string) {
+    const now = Date.now();
+    if (now - this.lastEvaluationAt < 30_000) return;
+    this.lastEvaluationAt = now;
+    // The market-engine package owns evaluation implementation; this worker owns scheduling.
+    log('info', 'market evaluation requested', { reason });
+  }
+
+  private async ensureInstrument() {
+    if (!db) return;
+    const existing = await db
+      .select({ id: instruments.id })
+      .from(instruments)
+      .where(eq(instruments.symbol, 'BTCUSDT'))
+      .limit(1);
+    if (existing[0]) {
+      this.instrumentId = existing[0].id;
+      this.dbHealthy = true;
+      return;
+    }
+    const inserted = await db
+      .insert(instruments)
+      .values({ symbol: 'BTCUSDT', baseAsset: 'BTC', quoteAsset: 'USDT', marketType: 'spot' })
+      .returning({ id: instruments.id });
+    this.instrumentId = inserted[0]?.id;
+    this.dbHealthy = this.instrumentId !== undefined;
+  }
+
+  private async pollSpot() {
+    try {
+      const response = await fetch(`${config.BINANCE_SPOT_REST_URL}/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=2`);
+      if (!response.ok) throw new Error(`spot HTTP ${response.status}`);
+      const rows = (await response.json()) as unknown[][];
+      await this.persistCandles(rows);
+      this.markStream('spot');
+      await this.requestReevaluation('spot_candle_close');
+    } catch (error) {
+      this.markError('spot', error);
+    }
+  }
+
+  private async pollFutures() {
+    try {
+      const [oiResponse, fundingResponse, timeResponse] = await Promise.all([
+        fetch(`${config.BINANCE_FUTURES_REST_URL}/fapi/v1/openInterest?symbol=BTCUSDT`),
+        fetch(`${config.BINANCE_FUTURES_REST_URL}/fapi/v1/premiumIndex?symbol=BTCUSDT`),
+        fetch(`${config.BINANCE_FUTURES_REST_URL}/fapi/v1/time`),
+      ]);
+      if (!oiResponse.ok || !fundingResponse.ok || !timeResponse.ok) throw new Error('futures poll failed');
+      const oi = (await oiResponse.json()) as { openInterest: string; time: number };
+      const funding = (await fundingResponse.json()) as { lastFundingRate: string; markPrice: string; nextFundingTime: number; time: number };
+      const serverTime = (await timeResponse.json()) as { serverTime: number };
+      this.clockDriftMs = Date.now() - serverTime.serverTime;
+      await this.persistDerivatives(oi, funding);
+      this.markStream('futures');
+    } catch (error) {
+      this.markError('futures', error);
+    }
+  }
+
+  private async captureBookFeatures() {
+    if (!db || !config.ENABLE_ORDER_BOOK_COLLECTION || !this.instrumentId) return;
+    try {
+      const response = await fetch(`${config.BINANCE_SPOT_REST_URL}/api/v3/depth?symbol=BTCUSDT&limit=100`);
+      if (!response.ok) throw new Error(`book HTTP ${response.status}`);
+      const book = (await response.json()) as { bids: [string, string][]; asks: [string, string][] };
+      const bid = Number(book.bids[0]?.[0]);
+      const ask = Number(book.asks[0]?.[0]);
+      await db.insert(orderBookFeatures).values({
+        instrumentId: this.instrumentId,
+        observedAt: new Date(),
+        bestBid: String(bid),
+        bestAsk: String(ask),
+        spread: String(ask - bid),
+        spreadBps: String(((ask - bid) / ask) * 10_000),
+        snapshotQuality: '1',
+      });
+      this.markStream('book');
+    } catch (error) {
+      this.markError('book', error);
+    }
+  }
+
+  private async persistCandles(rows: unknown[][]) {
+    if (!db || !this.instrumentId) return;
+    for (const row of rows) {
+      const closeTime = Number(row[6]);
+      const isClosed = closeTime < Date.now();
+      await db
+        .insert(candles)
+        .values({
+          instrumentId: this.instrumentId,
+          interval: '1m',
+          openTime: new Date(Number(row[0])),
+          closeTime: new Date(closeTime),
+          open: String(row[1]),
+          high: String(row[2]),
+          low: String(row[3]),
+          close: String(row[4]),
+          baseVolume: String(row[5]),
+          quoteVolume: String(row[7]),
+          tradeCount: Number(row[8]),
+          takerBuyBaseVolume: String(row[9]),
+          takerBuyQuoteVolume: String(row[10]),
+          isClosed,
+        })
+        .onConflictDoUpdate({
+          target: [candles.instrumentId, candles.interval, candles.openTime],
+          set: { high: String(row[2]), low: String(row[3]), close: String(row[4]), baseVolume: String(row[5]), isClosed },
+          where: sql`${candles.isClosed} = false`,
+        });
+    }
+  }
+
+  private async persistDerivatives(
+    oi: { openInterest: string; time: number },
+    funding: { lastFundingRate: string; markPrice: string; nextFundingTime: number; time: number },
+  ) {
+    if (!db || !this.instrumentId) return;
+    const observedAt = new Date(oi.time);
+    await db.insert(openInterestSnapshots).values({ instrumentId: this.instrumentId, observedAt, openInterest: oi.openInterest }).onConflictDoNothing();
+    await db.insert(fundingRates).values({ instrumentId: this.instrumentId, fundingTime: new Date(funding.time), fundingRate: funding.lastFundingRate, markPrice: funding.markPrice, nextFundingTime: new Date(funding.nextFundingTime) }).onConflictDoNothing();
+    await db.insert(derivativesSnapshots).values({ instrumentId: this.instrumentId, observedAt, markPrice: funding.markPrice, openInterest: oi.openInterest, fundingRate: funding.lastFundingRate, nextFundingAt: new Date(funding.nextFundingTime) }).onConflictDoNothing();
+  }
+
+  // Websocket adapters call these idempotent writers for trade, liquidation, and flow events.
+  async persistTrade(input: { aggregateTradeId: bigint; time: Date; price: string; quantity: string; buyerMaker: boolean; connectionId: string }) {
+    if (!db || !this.instrumentId || !config.ENABLE_RAW_TRADE_STORAGE) return;
+    const side = input.buyerMaker ? 'sell' : 'buy';
+    await db.insert(rawTrades).values({ instrumentId: this.instrumentId, aggregateTradeId: input.aggregateTradeId, tradeTime: input.time, price: input.price, quantity: input.quantity, notional: String(Number(input.price) * Number(input.quantity)), buyerMaker: input.buyerMaker, aggressorSide: side, connectionId: input.connectionId }).onConflictDoNothing();
+  }
+
+  private markStream(stream: StreamName) {
+    this.streams[stream] = { connected: true, lastEventAt: Date.now(), lastWriteAt: Date.now() };
+    this.dbHealthy = true;
+    void this.writeHealth();
+  }
+
+  private markError(stream: StreamName, error: unknown) {
+    this.streams[stream] = { ...this.streams[stream], connected: false, error: error instanceof Error ? error.message : 'unknown collector error' };
+    log('warn', 'collector poll failed', { stream, error: this.streams[stream].error });
+    void this.writeHealth();
+  }
+
+  private async writeHealth() {
+    if (!db) return;
+    for (const [stream, state] of Object.entries(this.streams)) {
+      await db.insert(collectorHealth).values({ connector: 'binance', stream, status: state.connected ? 'healthy' : 'unhealthy', lastEventAt: state.lastEventAt ? new Date(state.lastEventAt) : null, lastSuccessfulWriteAt: state.lastWriteAt ? new Date(state.lastWriteAt) : null, clockDriftMs: this.clockDriftMs, errorMessage: state.error }).onConflictDoUpdate({
+        target: [collectorHealth.connector, collectorHealth.stream],
+        set: { status: state.connected ? 'healthy' : 'unhealthy', lastEventAt: state.lastEventAt ? new Date(state.lastEventAt) : null, lastSuccessfulWriteAt: state.lastWriteAt ? new Date(state.lastWriteAt) : null, clockDriftMs: this.clockDriftMs, errorMessage: state.error, updatedAt: new Date() },
+      });
+    }
+  }
+
+  private async runScheduledEvaluation() {
+    await this.requestReevaluation('scheduled');
+  }
+
+  private async cleanupRetention() {
+    if (!db) return;
+    await db.execute(sql`delete from raw_trades where trade_time < now() - (${config.RAW_TRADE_RETENTION_DAYS} * interval '1 day')`);
+    await db.execute(sql`delete from order_book_features where observed_at < now() - (${config.ORDER_BOOK_RETENTION_DAYS} * interval '1 day')`);
+    log('info', 'retention cleanup completed');
+  }
+}
+
+export async function waitForShutdown(collector: BinanceCollector) {
+  await delay(0);
+  const shutdown = async () => {
+    await collector.stop();
+    process.exit(0);
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}

@@ -1,0 +1,117 @@
+export type Direction = 'bullish' | 'bearish' | 'neutral';
+export type Dimension = { key: string; score: number; label: string; direction: Direction; explanation: string; support: string; contradict: string };
+export type Evidence = { signal: string; timeframe: string; explanation: string; contribution: number };
+export type Scenario = { name: 'Bull' | 'Base' | 'Bear'; trigger: string; path: string; invalidation: string; levels: string };
+export type Evaluation = {
+  id: string; createdAt: string; symbol: string; spot: number; futures: number; mark: number; basis: number;
+  structural: string; tactical: string; positioning: string; flow: string; volatility: string; tradeability: string; confidence: number; risk: string;
+  dimensions: Dimension[]; proposal: { direction: 'long' | 'short' | 'none'; status: string; setup: string; entry: string; invalidation: string; targets: string[]; leverage: string; reason: string };
+  supports: Evidence[]; contradicts: Evidence[]; scenarios: Scenario[];
+};
+
+export const demoEvaluation: Evaluation = {
+  id: 'demo-2026-07-23-0715', createdAt: '2026-07-23T07:15:00.000Z', symbol: 'BTCUSDT', spot: 118432.5, futures: 118469.2, mark: 118450.1, basis: 0.031,
+  structural: 'Range / compression', tactical: 'Breakout attempt', positioning: 'Long crowded', flow: 'Balanced', volatility: 'Quiet → expanding', tradeability: 'No trade', confidence: 58, risk: 'Elevated',
+  dimensions: [
+    { key: 'Structure', score: 18, label: 'Balanced range', direction: 'neutral', explanation: 'Price remains inside the 4h value area; acceptance is unresolved.', support: '4h VWAP holds', contradict: 'Daily lower-high intact' },
+    { key: 'Flow', score: -12, label: 'Seller absorption', direction: 'bearish', explanation: 'Aggressive buying is not producing sustained upside extension.', support: 'Ask liquidity replenishes', contradict: 'Spot CVD stable' },
+    { key: 'Pressure', score: -42, label: 'Long crowded', direction: 'bearish', explanation: 'Open interest rose faster than price through the local high.', support: 'Positive funding persists', contradict: 'No liquidation cascade' },
+    { key: 'Temperature', score: 9, label: 'Warming', direction: 'neutral', explanation: 'Realized range is below average, with volatility beginning to expand.', support: 'ATR turns higher', contradict: 'Volume remains thin' },
+  ],
+  proposal: { direction: 'none', status: 'No trade', setup: 'Await confirmation', entry: 'Not applicable', invalidation: 'Not applicable', targets: ['No active targets'], leverage: 'Avoid leverage', reason: 'The breakout lacks acceptance while long positioning remains crowded. Wait for a 1h close above 119,100 with declining funding, or a rejection below 117,840.' },
+  supports: [{ signal: '4h VWAP retained', timeframe: '4h', explanation: 'Value remains supported above the session VWAP.', contribution: 0.23 }, { signal: 'Spot CVD stable', timeframe: '15m', explanation: 'Spot selling has not accelerated.', contribution: 0.16 }],
+  contradicts: [{ signal: 'Open interest expansion', timeframe: '1h', explanation: 'Leverage accumulated without matching price progress.', contribution: -0.31 }, { signal: 'Daily lower-high', timeframe: '1d', explanation: 'Higher-timeframe structure is not yet repaired.', contribution: -0.22 }],
+  scenarios: [
+    { name: 'Bull', trigger: '1h acceptance above 119,100', path: 'Acceptance above value high → retest holds → expansion.', invalidation: 'Return below 118,620', levels: '119,100 / 120,480 / 121,800' },
+    { name: 'Base', trigger: 'Continued trade inside value', path: 'Rotation between liquidity shelves; no directional edge.', invalidation: '1h close outside 117,840–119,100', levels: '117,840 / 118,450 / 119,100' },
+    { name: 'Bear', trigger: '1h rejection below 117,840', path: 'Long unwind through lower range support.', invalidation: 'Recovery above 118,620', levels: '117,840 / 116,920 / 115,700' },
+  ],
+};
+
+export async function loadEvaluation(id?: string): Promise<Evaluation> {
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL;
+  if (!apiUrl || process.env.NEXT_PUBLIC_DEMO_MODE === 'true') {
+    return { ...demoEvaluation, id: id ?? demoEvaluation.id };
+  }
+  try {
+    const base = apiUrl.replace(/\/$/, '');
+    if (id) {
+      const [proposalRes, evidenceRes, stateRes] = await Promise.all([
+        fetch(`${base}/api/v1/proposals/${encodeURIComponent(id)}`, { cache: 'no-store' }),
+        fetch(`${base}/api/v1/proposals/${encodeURIComponent(id)}/evidence`, { cache: 'no-store' }),
+        fetch(`${base}/api/v1/market-state/current`, { cache: 'no-store' }),
+      ]);
+      if (!proposalRes.ok) throw new Error('Proposal request failed');
+      const proposalJson = (await proposalRes.json()) as { data: Record<string, unknown> };
+      const evidenceJson = evidenceRes.ok
+        ? ((await evidenceRes.json()) as { data: Array<Record<string, unknown>> })
+        : { data: [] };
+      const stateJson = stateRes.ok
+        ? ((await stateRes.json()) as { data: Record<string, unknown> })
+        : { data: {} };
+      return mapApiToEvaluation(stateJson.data, proposalJson.data, evidenceJson.data, id);
+    }
+    const [stateRes, proposalRes] = await Promise.all([
+      fetch(`${base}/api/v1/market-state/current`, { cache: 'no-store' }),
+      fetch(`${base}/api/v1/proposals/current`, { cache: 'no-store' }),
+    ]);
+    if (!stateRes.ok || !proposalRes.ok) throw new Error('Current evaluation request failed');
+    const stateJson = (await stateRes.json()) as { data: Record<string, unknown> };
+    const proposalJson = (await proposalRes.json()) as { data: Record<string, unknown> };
+    return mapApiToEvaluation(stateJson.data, proposalJson.data, [], String(proposalJson.data.id ?? 'current'));
+  } catch {
+    return demoEvaluation;
+  }
+}
+
+function mapApiToEvaluation(
+  state: Record<string, unknown>,
+  proposal: Record<string, unknown>,
+  evidence: Array<Record<string, unknown>>,
+  id: string,
+): Evaluation {
+  const supports = evidence
+    .filter((e) => e.supportsProposal === true)
+    .map((e) => ({
+      signal: String(e.signal ?? ''),
+      timeframe: String(e.timeframe ?? ''),
+      explanation: String(e.explanation ?? ''),
+      contribution: Number(e.contribution ?? 0),
+    }));
+  const contradicts = evidence
+    .filter((e) => e.supportsProposal === false)
+    .map((e) => ({
+      signal: String(e.signal ?? ''),
+      timeframe: String(e.timeframe ?? ''),
+      explanation: String(e.explanation ?? ''),
+      contribution: Number(e.contribution ?? 0),
+    }));
+  return {
+    ...demoEvaluation,
+    id,
+    structural: String(state.structuralRegime ?? demoEvaluation.structural),
+    tactical: String(state.tacticalCondition ?? demoEvaluation.tactical),
+    positioning: String(state.positioningState ?? demoEvaluation.positioning),
+    flow: String(state.flowState ?? demoEvaluation.flow),
+    volatility: String(state.volatilityState ?? demoEvaluation.volatility),
+    tradeability: String(state.tradeability ?? demoEvaluation.tradeability),
+    confidence: Number(state.confidenceScore ?? demoEvaluation.confidence),
+    proposal: {
+      direction: (proposal.direction as Evaluation['proposal']['direction']) ?? 'none',
+      status: String(proposal.status ?? 'no_trade'),
+      setup: String(proposal.setupType ?? 'no_trade'),
+      entry:
+        proposal.entryMin != null
+          ? `${proposal.entryMin} – ${proposal.entryMax}`
+          : 'Not applicable',
+      invalidation: String(proposal.invalidationPrice ?? 'Not applicable'),
+      targets: [proposal.target1, proposal.target2, proposal.target3]
+        .filter((t) => t != null)
+        .map(String),
+      leverage: String(proposal.maximumSuggestedLeverage ?? 'Avoid leverage'),
+      reason: String(proposal.abstentionReason ?? proposal.alternativeScenario ?? demoEvaluation.proposal.reason),
+    },
+    supports: supports.length ? supports : demoEvaluation.supports,
+    contradicts: contradicts.length ? contradicts : demoEvaluation.contradicts,
+  };
+}

@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: bme
+          POSTGRES_PASSWORD: bme
+          POSTGRES_DB: btc_market_evaluator
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bme -d btc_market_evaluator"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://bme:bme@localhost:5432/btc_market_evaluator
+      DIRECT_URL: postgresql://bme:bme@localhost:5432/btc_market_evaluator
+      DEMO_MODE: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm db:migrate
+      - name: Export OpenAPI
+        run: node scripts/export-openapi.mjs || echo "OpenAPI export skipped"
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## BTC Market Evaluator ${{ github.ref_name }}
+
+            This is an **analytical** Bitcoin market evaluation tool.
+
+            - It does **not** execute trades
+            - It does **not** connect to Binance user accounts
+            - It does **not** provide guaranteed financial outcomes
+            - Confidence scores reflect evidence coherence, not probability of profit
+
+            See [docs/limitations.md](docs/limitations.md) before use.
+          files: |
+            openapi.json
+            docs/data-model.md

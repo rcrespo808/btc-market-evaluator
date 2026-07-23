@@ -1,0 +1,3 @@
+docs/screenshots/
+# Placeholder for dashboard screenshots used in README.
+# Capture locally with: pnpm --filter @bme/web dev then save PNG here.
