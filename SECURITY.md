@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.1.x   | Yes       |
+| 0.2.x   | Yes |
+| 0.1.x   | Security fixes on a best-effort basis |
 
 ## Reporting a vulnerability
 
@@ -21,14 +22,18 @@ Include:
 
 We aim to acknowledge reports within 7 days.
 
-## Scope notes
+## Scope notes (v0.2)
 
-v0.1 uses public Binance market data only and does not store user exchange credentials. Still apply:
-
+- Uses **public** Binance market data only
+- Does **not** store or accept private Binance API keys, sub-accounts, or trading credentials
+- Does **not** place orders or execute trades
+- User identity via **Supabase Auth** (JWT verified by the API with `SUPABASE_JWT_SECRET`)
+- Trade intents, evaluations, notifications, and push subscriptions are **user-owned**; API enforces ownership; enable **RLS** on Supabase for defense in depth
+- Service-role and database credentials must never ship to the browser
 - Input validation and rate limits on the API
-- No service-role or database credentials in the browser
 - Secret scanning / Dependabot enabled
-- Avoid logging PII
+- Avoid logging PII, JWTs, or VAPID private keys
+- `DEMO_MODE` and `x-demo-user-id` are development/test escape hatches — disable in production
 
 ## Secret scanning
 

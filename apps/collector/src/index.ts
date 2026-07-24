@@ -18,6 +18,8 @@ app.get('/ready', async (_request, reply) => {
     : reply.code(503).send({ status: 'not_ready', ...health });
 });
 
+app.get('/metrics', async () => collector.health().metrics);
+
 async function main() {
   await collector.start();
   await app.listen({ host: '0.0.0.0', port: config.COLLECTOR_PORT });

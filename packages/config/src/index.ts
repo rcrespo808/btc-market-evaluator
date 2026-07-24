@@ -33,6 +33,21 @@ export const EnvSchema = z
   ENABLE_RAW_TRADE_STORAGE: boolFromEnv.default(true),
   ENABLE_ORDER_BOOK_COLLECTION: boolFromEnv.default(true),
 
+  LARGE_TRADE_NOTIONAL_USD: z.coerce.number().positive().default(100_000),
+  LARGE_TRADE_PERCENTILE: z.coerce.number().min(50).max(99.9).default(95),
+
+  SUPABASE_URL: z.string().url().optional(),
+  SUPABASE_ANON_KEY: z.string().min(1).optional(),
+  SUPABASE_JWT_SECRET: z.string().min(1).optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
+  NEXT_PUBLIC_SUPABASE_URL: z.string().url().optional(),
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(1).optional(),
+
+  VAPID_PUBLIC_KEY: z.string().optional(),
+  VAPID_PRIVATE_KEY: z.string().optional(),
+  VAPID_SUBJECT: z.string().optional(),
+  NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().optional(),
+
   NEXT_PUBLIC_API_URL: z.string().optional(),
   NEXT_PUBLIC_WS_URL: z.string().optional(),
   NEXT_PUBLIC_DEMO_MODE: boolFromEnv.optional(),
@@ -75,10 +90,12 @@ export function resetConfigCache(): void {
 
 /** Thresholds stored in versioned engine configuration — not scattered magic numbers. */
 export const EngineThresholds = {
-  version: '0.1.0',
+  version: '0.2.0',
   minRewardRisk: 1.5,
   maxLeverage: 5 as const,
+  maxAnalyzableLeverage: 125 as const,
   largeTradePercentile: 95,
+  largeTradeNotionalUsd: 100_000,
   orderBookSnapshotIntervalMs: 2000,
   temperatureRiskMultipliers: {
     cold: 0.85,
@@ -102,7 +119,38 @@ export const EngineThresholds = {
     excellent: [85, 100] as const,
   },
   proposalTtlMs: 4 * 60 * 60 * 1000,
-  eventEvalThrottleMs: 30_000,
+  eventEvalThrottleMs: 5_000,
+  tradeEvalDebounceMs: 2_000,
+  minNotificationScoreChange: 5,
+  notificationCooldownsMs: {
+    trade_strengthened: 120_000,
+    trade_weakened: 120_000,
+    trade_at_risk: 60_000,
+    trade_invalidated: 0,
+    liquidation_risk: 30_000,
+    data_quality_warning: 300_000,
+  },
+  maxDataAgeMs: {
+    trades: 15_000,
+    orderBook: 10_000,
+    candles: 120_000,
+    openInterest: 180_000,
+    funding: 8 * 60 * 60 * 1000,
+    markPrice: 15_000,
+  },
+  flowBucketIntervalsMs: {
+    '1s': 1_000,
+    '10s': 10_000,
+    '1m': 60_000,
+    '5m': 300_000,
+  },
+  liquidationBucketIntervalsMs: {
+    '1s': 1_000,
+    '10s': 10_000,
+    '1m': 60_000,
+    '5m': 300_000,
+    '15m': 900_000,
+  },
   maxCandlePoints: 5000,
   defaultHistoryPageSize: 50,
   maxHistoryPageSize: 200,

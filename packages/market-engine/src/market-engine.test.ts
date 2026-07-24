@@ -102,6 +102,13 @@ describe('setup detectors and risk', () => {
     const proposal = evaluateMarket({ candles: rising, now: 1 }).proposal;
     expect(proposal.confidence.disclaimer).toContain('not guaranteed probability');
   });
+  it('builds a decision framework with scenarios and if/then paths', () => {
+    const result = evaluateMarket({ candles: rising, now: 1, spotPrice: '120' });
+    expect(result.decision.scenarios).toHaveLength(3);
+    expect(result.decision.scenarios.map((s) => s.name)).toEqual(['Bull', 'Base', 'Bear']);
+    expect(result.decision.ifThen.length).toBeGreaterThan(0);
+    expect(result.decision.entryEvaluation.status).toMatch(/active|watching|abstain/);
+  });
 });
 
 describe('data quality and outcomes', () => {

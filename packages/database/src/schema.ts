@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   index,
@@ -111,6 +112,8 @@ export const tradeFlowBuckets = pgTable(
     maxTradeNotional: numeric('max_trade_notional', { precision: 36, scale: 18 }),
     largeBuyNotional: numeric('large_buy_notional', { precision: 36, scale: 18 }).default('0'),
     largeSellNotional: numeric('large_sell_notional', { precision: 36, scale: 18 }).default('0'),
+    buyNotional: numeric('buy_notional', { precision: 36, scale: 18 }).default('0'),
+    sellNotional: numeric('sell_notional', { precision: 36, scale: 18 }).default('0'),
     tradeFrequency: numeric('trade_frequency', { precision: 36, scale: 18 }),
     tradeFrequencyAcceleration: numeric('trade_frequency_acceleration', { precision: 36, scale: 18 }),
     priceChange: numeric('price_change', { precision: 36, scale: 18 }),
@@ -246,11 +249,85 @@ export const orderBookFeatures = pgTable(
     askWallPersistence: numeric('ask_wall_persistence', { precision: 36, scale: 18 }),
     bookPressure: numeric('book_pressure', { precision: 36, scale: 18 }),
     snapshotQuality: numeric('snapshot_quality', { precision: 36, scale: 18 }),
+    bookSlope: numeric('book_slope', { precision: 36, scale: 18 }),
+    liquidityAdded: numeric('liquidity_added', { precision: 36, scale: 18 }),
+    liquidityRemoved: numeric('liquidity_removed', { precision: 36, scale: 18 }),
+    rapidWallCancellation: numeric('rapid_wall_cancellation', { precision: 36, scale: 18 }),
+    bookDegradation: numeric('book_degradation', { precision: 36, scale: 18 }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex('ob_features_instrument_observed_uq').on(t.instrumentId, t.observedAt),
     index('ob_features_observed_at_idx').on(t.observedAt),
+  ],
+);
+
+export const marketSnapshots = pgTable(
+  'market_snapshots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    evaluatedAt: timestamp('evaluated_at', { withTimezone: true }).notNull(),
+    spotTradeDataAt: timestamp('spot_trade_data_at', { withTimezone: true }),
+    futuresTradeDataAt: timestamp('futures_trade_data_at', { withTimezone: true }),
+    spotBookDataAt: timestamp('spot_book_data_at', { withTimezone: true }),
+    futuresBookDataAt: timestamp('futures_book_data_at', { withTimezone: true }),
+    candleDataAt: timestamp('candle_data_at', { withTimezone: true }),
+    openInterestDataAt: timestamp('open_interest_data_at', { withTimezone: true }),
+    fundingDataAt: timestamp('funding_data_at', { withTimezone: true }),
+    markPriceDataAt: timestamp('mark_price_data_at', { withTimezone: true }),
+    dataQualityScore: integer('data_quality_score'),
+    dataQualityState: text('data_quality_state'),
+    engineVersion: text('engine_version'),
+    featureVersion: text('feature_version'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('market_snapshots_evaluated_at_idx').on(t.evaluatedAt),
+    index('market_snapshots_created_at_idx').on(t.createdAt),
+  ],
+);
+
+export const liquidationBuckets = pgTable(
+  'liquidation_buckets',
+  {
+    id: serial('id').primaryKey(),
+    instrumentId: integer('instrument_id')
+      .notNull()
+      .references(() => instruments.id),
+    interval: text('interval').notNull(),
+    bucketTime: timestamp('bucket_time', { withTimezone: true }).notNull(),
+    longLiquidationNotional: numeric('long_liquidation_notional', {
+      precision: 36,
+      scale: 18,
+    })
+      .notNull()
+      .default('0'),
+    shortLiquidationNotional: numeric('short_liquidation_notional', {
+      precision: 36,
+      scale: 18,
+    })
+      .notNull()
+      .default('0'),
+    liquidationCount: integer('liquidation_count').notNull().default(0),
+    liquidationVelocity: numeric('liquidation_velocity', { precision: 36, scale: 18 }),
+    liquidationAcceleration: numeric('liquidation_acceleration', { precision: 36, scale: 18 }),
+    rollingPercentile: numeric('rolling_percentile', { precision: 36, scale: 18 }),
+    longShortImbalance: numeric('long_short_imbalance', { precision: 36, scale: 18 }),
+    cascadeIntensity: numeric('cascade_intensity', { precision: 36, scale: 18 }),
+    distanceFromPrice: numeric('distance_from_price', { precision: 36, scale: 18 }),
+    priceRecovery: numeric('price_recovery', { precision: 36, scale: 18 }),
+    oiReduction: numeric('oi_reduction', { precision: 36, scale: 18 }),
+    exhaustionScore: numeric('exhaustion_score', { precision: 36, scale: 18 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('liquidation_buckets_instrument_interval_bucket_uq').on(
+      t.instrumentId,
+      t.interval,
+      t.bucketTime,
+    ),
+    index('liquidation_buckets_bucket_time_idx').on(t.bucketTime),
   ],
 );
 
@@ -347,12 +424,14 @@ export const marketStateEvaluations = pgTable(
     dimensions: jsonb('dimensions').$type<Record<string, unknown>>().default({}),
     scenarios: jsonb('scenarios').$type<Record<string, unknown>>().default({}),
     triggerReason: text('trigger_reason'),
+    marketSnapshotId: uuid('market_snapshot_id').references(() => marketSnapshots.id),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index('mse_evaluated_at_idx').on(t.evaluatedAt),
     index('mse_instrument_evaluated_idx').on(t.instrumentId, t.evaluatedAt),
+    index('mse_market_snapshot_idx').on(t.marketSnapshotId),
   ],
 );
 
@@ -465,6 +544,202 @@ export const engineVersions = pgTable('engine_versions', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const tradeIntents = pgTable(
+  'trade_intents',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull(),
+    instrument: text('instrument').notNull().default('BTCUSDT'),
+    marketType: text('market_type').notNull().default('spot'),
+    direction: text('direction').notNull(),
+    status: text('status').notNull().default('idea'),
+    lifecycleState: text('lifecycle_state').notNull().default('draft'),
+    entryType: text('entry_type'),
+    entryPrice: numeric('entry_price', { precision: 36, scale: 18 }),
+    entryMin: numeric('entry_min', { precision: 36, scale: 18 }),
+    entryMax: numeric('entry_max', { precision: 36, scale: 18 }),
+    stopPrice: numeric('stop_price', { precision: 36, scale: 18 }),
+    targets: jsonb('targets').$type<string[]>().default([]),
+    timeframe: text('timeframe'),
+    leverage: numeric('leverage', { precision: 36, scale: 18 }),
+    positionNotional: numeric('position_notional', { precision: 36, scale: 18 }),
+    collateral: numeric('collateral', { precision: 36, scale: 18 }),
+    liquidationPrice: numeric('liquidation_price', { precision: 36, scale: 18 }),
+    marginMode: text('margin_mode'),
+    actualEntryPrice: numeric('actual_entry_price', { precision: 36, scale: 18 }),
+    openedAt: timestamp('opened_at', { withTimezone: true }),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    thesis: text('thesis'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('trade_intents_user_id_idx').on(t.userId),
+    index('trade_intents_lifecycle_state_idx').on(t.lifecycleState),
+    index('trade_intents_created_at_idx').on(t.createdAt),
+  ],
+);
+
+export const tradeEvaluations = pgTable(
+  'trade_evaluations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tradeIntentId: uuid('trade_intent_id')
+      .notNull()
+      .references(() => tradeIntents.id, { onDelete: 'cascade' }),
+    marketSnapshotId: uuid('market_snapshot_id').references(() => marketSnapshots.id),
+    evaluatedAt: timestamp('evaluated_at', { withTimezone: true }).notNull(),
+    engineVersion: text('engine_version').notNull(),
+    verdict: text('verdict').notNull(),
+    overallScore: integer('overall_score').notNull(),
+    structuralScore: integer('structural_score'),
+    entryScore: integer('entry_score'),
+    stopScore: integer('stop_score'),
+    targetScore: integer('target_score'),
+    flowScore: integer('flow_score'),
+    positioningScore: integer('positioning_score'),
+    timingScore: integer('timing_score'),
+    riskScore: integer('risk_score'),
+    activationState: text('activation_state'),
+    expectedRewardRisk: numeric('expected_reward_risk', { precision: 36, scale: 18 }),
+    invalidationDistanceAtr: numeric('invalidation_distance_atr', { precision: 36, scale: 18 }),
+    liquidationDistanceAtr: numeric('liquidation_distance_atr', { precision: 36, scale: 18 }),
+    recommendedAction: text('recommended_action'),
+    summary: text('summary'),
+    targetEvaluations: jsonb('target_evaluations').$type<unknown[]>().default([]),
+    dimensionDetails: jsonb('dimension_details').$type<Record<string, unknown>>().default({}),
+    previousOverallScore: integer('previous_overall_score'),
+    previousVerdict: text('previous_verdict'),
+    triggeringEvent: text('triggering_event'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('trade_evaluations_intent_evaluated_idx').on(t.tradeIntentId, t.evaluatedAt),
+    index('trade_evaluations_evaluated_at_idx').on(t.evaluatedAt),
+    index('trade_evaluations_market_snapshot_idx').on(t.marketSnapshotId),
+  ],
+);
+
+export const tradeEvaluationEvidence = pgTable(
+  'trade_evaluation_evidence',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tradeEvaluationId: uuid('trade_evaluation_id')
+      .notNull()
+      .references(() => tradeEvaluations.id, { onDelete: 'cascade' }),
+    category: text('category').notNull(),
+    timeframe: text('timeframe'),
+    signal: text('signal').notNull(),
+    rawValue: text('raw_value'),
+    normalizedScore: numeric('normalized_score', { precision: 36, scale: 18 }),
+    weight: numeric('weight', { precision: 36, scale: 18 }),
+    contribution: numeric('contribution', { precision: 36, scale: 18 }),
+    supportsTrade: boolean('supports_trade').notNull().default(false),
+    evidenceGroup: text('evidence_group'),
+    explanation: text('explanation'),
+    sourceTimestamp: timestamp('source_timestamp', { withTimezone: true }),
+    stale: boolean('stale').notNull().default(false),
+    qualityScore: numeric('quality_score', { precision: 36, scale: 18 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('trade_evaluation_evidence_eval_idx').on(t.tradeEvaluationId)],
+);
+
+export const tradeEvaluationTransitions = pgTable(
+  'trade_evaluation_transitions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tradeIntentId: uuid('trade_intent_id')
+      .notNull()
+      .references(() => tradeIntents.id, { onDelete: 'cascade' }),
+    fromEvaluationId: uuid('from_evaluation_id').references(() => tradeEvaluations.id),
+    toEvaluationId: uuid('to_evaluation_id')
+      .notNull()
+      .references(() => tradeEvaluations.id),
+    previousOverallScore: integer('previous_overall_score'),
+    newOverallScore: integer('new_overall_score'),
+    previousVerdict: text('previous_verdict'),
+    newVerdict: text('new_verdict'),
+    previousLifecycle: text('previous_lifecycle'),
+    newLifecycle: text('new_lifecycle'),
+    changedDimensions: jsonb('changed_dimensions').$type<unknown[]>().default([]),
+    changeReasons: jsonb('change_reasons').$type<unknown[]>().default([]),
+    triggeringEvent: text('triggering_event'),
+    marketSnapshotId: uuid('market_snapshot_id').references(() => marketSnapshots.id),
+    engineVersion: text('engine_version'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('trade_evaluation_transitions_intent_idx').on(t.tradeIntentId, t.createdAt)],
+);
+
+export const tradeNotifications = pgTable(
+  'trade_notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull(),
+    tradeIntentId: uuid('trade_intent_id')
+      .notNull()
+      .references(() => tradeIntents.id, { onDelete: 'cascade' }),
+    tradeEvaluationId: uuid('trade_evaluation_id').references(() => tradeEvaluations.id),
+    type: text('type').notNull(),
+    severity: text('severity').notNull().default('info'),
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    previousState: text('previous_state'),
+    currentState: text('current_state'),
+    evidenceSummary: jsonb('evidence_summary').$type<Record<string, unknown>>().default({}),
+    deduplicationKey: text('deduplication_key'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
+    readAt: timestamp('read_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('trade_notifications_user_dedup_active_uq')
+      .on(t.userId, t.deduplicationKey)
+      .where(sql`${t.acknowledgedAt} IS NULL AND ${t.deduplicationKey} IS NOT NULL`),
+    index('trade_notifications_user_read_created_idx').on(t.userId, t.readAt, t.createdAt),
+    index('trade_notifications_created_at_idx').on(t.createdAt),
+  ],
+);
+
+export const notificationPreferences = pgTable(
+  'notification_preferences',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull(),
+    globalEnabled: boolean('global_enabled').notNull().default(true),
+    quietHoursStart: integer('quiet_hours_start'),
+    quietHoursEnd: integer('quiet_hours_end'),
+    quietHoursTz: text('quiet_hours_tz'),
+    perType: jsonb('per_type').$type<Record<string, unknown>>().notNull().default({}),
+    webPushEnabled: boolean('web_push_enabled').notNull().default(false),
+    minScoreChange: integer('min_score_change').notNull().default(5),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('notification_preferences_user_uq').on(t.userId)],
+);
+
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull(),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('push_subscriptions_endpoint_uq').on(t.endpoint),
+    index('push_subscriptions_user_id_idx').on(t.userId),
+  ],
+);
+
 export const schema = {
   instruments,
   candles,
@@ -477,10 +752,19 @@ export const schema = {
   orderBookFeatures,
   marketLevels,
   featureSnapshots,
+  marketSnapshots,
+  liquidationBuckets,
   marketStateEvaluations,
   positionProposals,
   evaluationEvidence,
   evaluationOutcomes,
   collectorHealth,
   engineVersions,
+  tradeIntents,
+  tradeEvaluations,
+  tradeEvaluationEvidence,
+  tradeEvaluationTransitions,
+  tradeNotifications,
+  notificationPreferences,
+  pushSubscriptions,
 };
