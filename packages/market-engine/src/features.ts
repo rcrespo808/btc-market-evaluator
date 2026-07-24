@@ -228,7 +228,7 @@ export function computeFeatures(input: MarketInputs): FeatureSet {
     vwap: vwap(input.candles),
     swings,
     structure: structureClassification(swings),
-    aggression: tradeAggression(input.trades ?? []),
+    aggression: tradeAggression(input.spotTrades ?? input.trades ?? []),
     fundingPercentile: fundingPercentile(input.fundingRates ?? []),
     basisBps:
       input.spotPrice && input.futuresPrice ? basisBps(input.spotPrice, input.futuresPrice) : null,
@@ -243,6 +243,14 @@ export function computeFeatures(input: MarketInputs): FeatureSet {
         : undefined,
       requiredStreamsPresent: input.candles.length > 0,
     }),
+    flow:
+      input.spotCvd !== undefined || input.futuresCvd !== undefined || input.flowDivergence !== undefined
+        ? {
+            spotCvd: input.spotCvd ?? null,
+            futuresCvd: input.futuresCvd ?? null,
+            divergence: input.flowDivergence ?? null,
+          }
+        : undefined,
   };
 }
 

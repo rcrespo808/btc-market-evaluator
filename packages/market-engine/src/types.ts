@@ -3,6 +3,7 @@ import type {
   DataQualityState,
   DimensionScore,
   EvidenceItem,
+  FlowDivergenceInterpretation,
   FlowState,
   LeverageGuidance,
   Outcome,
@@ -48,10 +49,17 @@ export interface OpenInterestPoint {
 export interface MarketInputs {
   candles: Candle[];
   trades?: Trade[];
+  /** Optional per-market trade slices for spot/futures flow separation (falls back to `trades`). */
+  spotTrades?: Trade[];
+  futuresTrades?: Trade[];
   fundingRates?: DecimalString[];
   spotPrice?: DecimalString;
   futuresPrice?: DecimalString;
   openInterest?: OpenInterestPoint[];
+  /** Cumulative volume delta computed upstream by the collector's flow aggregator. */
+  spotCvd?: number;
+  futuresCvd?: number;
+  flowDivergence?: FlowDivergenceInterpretation;
   now?: number;
 }
 
@@ -81,6 +89,12 @@ export interface FeatureSet {
   basisBps: number | null;
   oiChangePercent: number | null;
   dataQuality: DataQualityResult;
+  /** Pass-through spot/futures flow context supplied by the collector, if available. */
+  flow?: {
+    spotCvd: number | null;
+    futuresCvd: number | null;
+    divergence: FlowDivergenceInterpretation | null;
+  };
 }
 
 export interface DataQualityInputs {

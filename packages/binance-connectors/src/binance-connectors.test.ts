@@ -20,7 +20,7 @@ describe('Binance connectors', () => {
     });
     expect(event.symbol).toBe('BTCUSDT');
     expect(event.payload).toMatchObject({ aggressorSide: 'sell' });
-    expect(event.schemaVersion).toBe('1');
+    expect(event.schemaVersion).toBe('2');
   });
 
   it('synchronizes a local book and calculates features from fixtures', async () => {
