@@ -20,6 +20,25 @@ export type Scenario = {
   path: string;
   invalidation: string;
   levels: string;
+  probabilityHint?: 'favored' | 'base' | 'counter';
+};
+export type IfThen = { when: string; then: string };
+export type EntryEvaluation = {
+  status: 'active' | 'watching' | 'abstain';
+  activation: string;
+  entryLow: number | null;
+  entryHigh: number | null;
+  invalidation: number | null;
+  targets: number[];
+  rewardRisk: number | null;
+  riskClass: string;
+  distanceToInvalidationPct: number | null;
+};
+export type ChartLevels = {
+  entryLow: number | null;
+  entryHigh: number | null;
+  invalidation: number | null;
+  targets: number[];
 };
 export type Evaluation = {
   id: string;
@@ -47,11 +66,28 @@ export type Evaluation = {
     targets: string[];
     leverage: string;
     reason: string;
+    activation: string;
+    rewardRisk: number | null;
+    riskClass: string;
   };
+  entryEvaluation: EntryEvaluation;
+  ifThen: IfThen[];
+  chartLevels: ChartLevels;
   supports: Evidence[];
   contradicts: Evidence[];
   scenarios: Scenario[];
 };
+
+function moneyRange(low: number | null, high: number | null): string {
+  if (low == null && high == null) return 'Not applicable';
+  if (low != null && high != null && low !== high) {
+    return `${low.toLocaleString('en-US', { maximumFractionDigits: 1 })} – ${high.toLocaleString('en-US', { maximumFractionDigits: 1 })}`;
+  }
+  const value = low ?? high;
+  return value == null
+    ? 'Not applicable'
+    : value.toLocaleString('en-US', { maximumFractionDigits: 1 });
+}
 
 export const demoEvaluation: Evaluation = {
   id: 'demo-2026-07-23-0715',
@@ -117,6 +153,36 @@ export const demoEvaluation: Evaluation = {
     leverage: 'Avoid leverage',
     reason:
       'The breakout lacks acceptance while long positioning remains crowded. Wait for confirmation with declining funding.',
+    activation: 'No activation; wait for defensible structure.',
+    rewardRisk: null,
+    riskClass: 'elevated',
+  },
+  entryEvaluation: {
+    status: 'abstain',
+    activation: 'No activation; wait for defensible structure.',
+    entryLow: null,
+    entryHigh: null,
+    invalidation: null,
+    targets: [],
+    rewardRisk: null,
+    riskClass: 'elevated',
+    distanceToInvalidationPct: null,
+  },
+  ifThen: [
+    {
+      when: 'Breakout lacks acceptance while positioning is crowded',
+      then: 'Remain flat; wait for confirmation with declining funding',
+    },
+    {
+      when: '1h acceptance above local highs with cooler funding',
+      then: 'Re-evaluate long candidate against repaired structure',
+    },
+  ],
+  chartLevels: {
+    entryLow: null,
+    entryHigh: null,
+    invalidation: null,
+    targets: [],
   },
   supports: [
     {
@@ -153,6 +219,7 @@ export const demoEvaluation: Evaluation = {
       path: 'Acceptance above value high → retest holds → expansion.',
       invalidation: 'Return below local value mid',
       levels: 'See chart overlays',
+      probabilityHint: 'counter',
     },
     {
       name: 'Base',
@@ -160,6 +227,7 @@ export const demoEvaluation: Evaluation = {
       path: 'Rotation between liquidity shelves; no directional edge.',
       invalidation: '1h close outside local range',
       levels: 'See chart overlays',
+      probabilityHint: 'favored',
     },
     {
       name: 'Bear',
@@ -167,6 +235,7 @@ export const demoEvaluation: Evaluation = {
       path: 'Long unwind through lower range support.',
       invalidation: 'Recovery above local value mid',
       levels: 'See chart overlays',
+      probabilityHint: 'base',
     },
   ],
 };
@@ -183,6 +252,55 @@ async function fetchTicker(base: string): Promise<TickerPayload | null> {
   if (!response.ok) return null;
   const json = (await response.json()) as { data: TickerPayload };
   return json.data;
+}
+
+function num(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function mapScenarios(raw: unknown): Scenario[] | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const paths = Array.isArray(record.paths)
+    ? record.paths
+    : Array.isArray(raw)
+      ? raw
+      : null;
+  if (!paths) return null;
+  const mapped = paths
+    .map((item): Scenario | null => {
+      if (!item || typeof item !== 'object') return null;
+      const row = item as Record<string, unknown>;
+      const name = String(row.name ?? '');
+      if (name !== 'Bull' && name !== 'Base' && name !== 'Bear') return null;
+      const hint = row.probabilityHint;
+      const probabilityHint =
+        hint === 'favored' || hint === 'base' || hint === 'counter' ? hint : undefined;
+      return {
+        name,
+        trigger: String(row.trigger ?? ''),
+        path: String(row.path ?? ''),
+        invalidation: String(row.invalidation ?? ''),
+        levels: String(row.levels ?? ''),
+        ...(probabilityHint ? { probabilityHint } : {}),
+      };
+    })
+    .filter((item): item is Scenario => item != null);
+  return mapped.length ? mapped : null;
+}
+
+function mapIfThen(raw: unknown): IfThen[] | null {
+  if (!Array.isArray(raw)) return null;
+  const mapped = raw
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      const row = item as Record<string, unknown>;
+      return { when: String(row.when ?? ''), then: String(row.then ?? '') };
+    })
+    .filter((item): item is IfThen => Boolean(item?.when && item.then));
+  return mapped.length ? mapped : null;
 }
 
 export async function loadEvaluation(id?: string): Promise<Evaluation> {
@@ -211,7 +329,16 @@ export async function loadEvaluation(id?: string): Promise<Evaluation> {
       const stateJson = stateRes.ok
         ? ((await stateRes.json()) as { data: Record<string, unknown> })
         : { data: {} };
-      evaluation = mapApiToEvaluation(stateJson.data, proposalJson.data, evidenceJson.data, id);
+      const stateFromProposal =
+        proposalJson.data.evaluation && typeof proposalJson.data.evaluation === 'object'
+          ? (proposalJson.data.evaluation as Record<string, unknown>)
+          : stateJson.data;
+      evaluation = mapApiToEvaluation(
+        stateFromProposal,
+        proposalJson.data,
+        evidenceJson.data,
+        id,
+      );
     } else {
       const [stateRes, proposalRes] = await Promise.all([
         fetch(`${base}/api/v1/market-state/current`, { cache: 'no-store' }),
@@ -220,11 +347,22 @@ export async function loadEvaluation(id?: string): Promise<Evaluation> {
       if (!stateRes.ok || !proposalRes.ok) throw new Error('Current evaluation request failed');
       const stateJson = (await stateRes.json()) as { data: Record<string, unknown> };
       const proposalJson = (await proposalRes.json()) as { data: Record<string, unknown> };
+      const proposalId = String(proposalJson.data.id ?? '');
+      let evidence: Array<Record<string, unknown>> = [];
+      if (proposalId) {
+        const evidenceRes = await fetch(
+          `${base}/api/v1/proposals/${encodeURIComponent(proposalId)}/evidence`,
+          { cache: 'no-store' },
+        );
+        if (evidenceRes.ok) {
+          evidence = ((await evidenceRes.json()) as { data: Array<Record<string, unknown>> }).data;
+        }
+      }
       evaluation = mapApiToEvaluation(
         stateJson.data,
         proposalJson.data,
-        [],
-        String(proposalJson.data.id ?? 'current'),
+        evidence,
+        proposalId || 'current',
       );
     }
 
@@ -234,7 +372,6 @@ export async function loadEvaluation(id?: string): Promise<Evaluation> {
     if (ticker?.basisPercent != null) evaluation.basis = ticker.basisPercent;
     return evaluation;
   } catch {
-    // Live prices still preferred over stale demo header values when possible.
     try {
       const ticker = await fetchTicker(base);
       if (ticker?.spot != null) {
@@ -284,6 +421,7 @@ function mapApiToEvaluation(
       } satisfies Dimension;
     })
     .filter((dimension): dimension is Dimension => dimension !== null);
+
   const supports = evidence
     .filter((e) => e.supportsProposal === true)
     .map((e) => ({
@@ -300,35 +438,124 @@ function mapApiToEvaluation(
       explanation: String(e.explanation ?? ''),
       contribution: Number(e.contribution ?? 0),
     }));
+
+  const scenariosPayload = state.scenarios;
+  const scenarios = mapScenarios(scenariosPayload) ?? demoEvaluation.scenarios;
+  const scenarioRecord =
+    scenariosPayload && typeof scenariosPayload === 'object' && !Array.isArray(scenariosPayload)
+      ? (scenariosPayload as Record<string, unknown>)
+      : {};
+  const entryFromScenario =
+    scenarioRecord.entryEvaluation && typeof scenarioRecord.entryEvaluation === 'object'
+      ? (scenarioRecord.entryEvaluation as Record<string, unknown>)
+      : {};
+
+  const entryLow = num(proposal.entryMin ?? entryFromScenario.entryLow);
+  const entryHigh = num(proposal.entryMax ?? entryFromScenario.entryHigh);
+  const invalidation = num(proposal.invalidationPrice ?? entryFromScenario.invalidation);
+  const targets = [proposal.target1, proposal.target2, proposal.target3]
+    .map(num)
+    .filter((value): value is number => value != null);
+  const rewardRisk = num(proposal.expectedRewardRisk ?? entryFromScenario.rewardRisk);
+  const riskClass = String(
+    proposal.riskClassification ?? entryFromScenario.riskClass ?? state.riskClassification ?? 'elevated',
+  );
+  const activation = String(
+    proposal.activationCondition ??
+      entryFromScenario.activation ??
+      'No activation; wait for defensible structure.',
+  );
+  const direction = (proposal.direction as Evaluation['proposal']['direction']) ?? 'none';
+  const status = String(proposal.status ?? 'no_trade').replaceAll('_', ' ');
+  const entryStatus =
+    (entryFromScenario.status as EntryEvaluation['status'] | undefined) ??
+    (direction === 'none'
+      ? 'abstain'
+      : status.toLowerCase().includes('conditional')
+        ? 'watching'
+        : 'active');
+
+  const ifThen =
+    mapIfThen(scenarioRecord.ifThen) ??
+    (direction === 'none'
+      ? [
+          {
+            when: String(proposal.abstentionReason ?? 'Filters reject the current setup'),
+            then: 'Remain flat until structure and risk conditions normalize',
+          },
+          {
+            when: 'A recognized setup appears with defensible invalidation',
+            then: String(
+              proposal.alternativeScenario ?? 'Re-evaluate long/short candidate against live levels',
+            ),
+          },
+        ]
+      : [
+          {
+            when: activation,
+            then: `${direction.toUpperCase()} becomes actionable in ${moneyRange(entryLow, entryHigh)}`,
+          },
+          {
+            when: `Price violates invalidation ${invalidation?.toLocaleString('en-US') ?? 'n/a'}`,
+            then: 'Thesis fails — stand down',
+          },
+        ]);
+
   return {
     ...demoEvaluation,
     id,
-    structural: String(state.structuralRegime ?? demoEvaluation.structural),
-    tactical: String(state.tacticalCondition ?? demoEvaluation.tactical),
-    positioning: String(state.positioningState ?? demoEvaluation.positioning),
-    flow: String(state.flowState ?? demoEvaluation.flow),
-    volatility: String(state.volatilityState ?? demoEvaluation.volatility),
-    tradeability: String(state.tradeability ?? demoEvaluation.tradeability),
-    confidence: Number(state.confidenceScore ?? demoEvaluation.confidence),
+    createdAt: String(proposal.createdAt ?? state.evaluatedAt ?? demoEvaluation.createdAt),
+    structural: String(state.structuralRegime ?? demoEvaluation.structural).replaceAll('_', ' '),
+    tactical: String(state.tacticalCondition ?? demoEvaluation.tactical).replaceAll('_', ' '),
+    positioning: String(state.positioningState ?? demoEvaluation.positioning).replaceAll('_', ' '),
+    flow: String(state.flowState ?? demoEvaluation.flow).replaceAll('_', ' '),
+    volatility: String(state.volatilityState ?? demoEvaluation.volatility).replaceAll('_', ' '),
+    tradeability: String(state.tradeability ?? demoEvaluation.tradeability).replaceAll('_', ' '),
+    confidence: Number(state.confidenceScore ?? proposal.confidenceScore ?? demoEvaluation.confidence),
+    risk: riskClass.replaceAll('_', ' '),
     dimensions: dimensions.length ? dimensions : demoEvaluation.dimensions,
     proposal: {
-      direction: (proposal.direction as Evaluation['proposal']['direction']) ?? 'none',
-      status: String(proposal.status ?? 'no_trade'),
-      setup: String(proposal.setupType ?? 'no_trade'),
-      entry:
-        proposal.entryMin != null ? `${proposal.entryMin} – ${proposal.entryMax}` : 'Not applicable',
-      invalidation: String(proposal.invalidationPrice ?? 'Not applicable'),
-      targets: [proposal.target1, proposal.target2, proposal.target3]
-        .filter((t) => t != null)
-        .map(String),
-      leverage: String(proposal.maximumSuggestedLeverage ?? 'Avoid leverage'),
+      direction,
+      status,
+      setup: String(proposal.setupType ?? 'no_trade').replaceAll('_', ' '),
+      entry: moneyRange(entryLow, entryHigh),
+      invalidation:
+        invalidation == null
+          ? 'Not applicable'
+          : invalidation.toLocaleString('en-US', { maximumFractionDigits: 1 }),
+      targets: targets.length
+        ? targets.map((t) => t.toLocaleString('en-US', { maximumFractionDigits: 1 }))
+        : ['No active targets'],
+      leverage: String(proposal.maximumSuggestedLeverage ?? 'Avoid leverage').replaceAll('_', ' '),
       reason: String(
         proposal.abstentionReason ??
           proposal.alternativeScenario ??
           demoEvaluation.proposal.reason,
       ),
+      activation,
+      rewardRisk,
+      riskClass,
+    },
+    entryEvaluation: {
+      status: entryStatus,
+      activation,
+      entryLow,
+      entryHigh,
+      invalidation,
+      targets,
+      rewardRisk,
+      riskClass,
+      distanceToInvalidationPct: num(entryFromScenario.distanceToInvalidationPct),
+    },
+    ifThen,
+    chartLevels: {
+      entryLow,
+      entryHigh,
+      invalidation,
+      targets,
     },
     supports: supports.length ? supports : demoEvaluation.supports,
     contradicts: contradicts.length ? contradicts : demoEvaluation.contradicts,
+    scenarios,
   };
 }

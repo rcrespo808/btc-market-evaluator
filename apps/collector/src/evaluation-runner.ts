@@ -136,7 +136,12 @@ export async function runMarketEvaluation(db: Database, options: EvaluationOptio
       dataQualityScore: score(result.features.dataQuality.score),
       summary: result.proposal.abstentionReason ?? result.proposal.alternativeScenario,
       dimensions,
-      scenarios: { alternativeScenario: result.proposal.alternativeScenario },
+      scenarios: {
+        alternativeScenario: result.proposal.alternativeScenario,
+        ifThen: result.decision.ifThen,
+        entryEvaluation: result.decision.entryEvaluation,
+        paths: result.decision.scenarios,
+      },
       triggerReason: options.reason,
       expiresAt: new Date(result.proposal.expiresAt),
     }).returning({ id: marketStateEvaluations.id });

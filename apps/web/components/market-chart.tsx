@@ -8,8 +8,10 @@ import {
   LineSeries,
   createChart,
   type IChartApi,
+  type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts';
+import type { ChartLevels } from '../lib/evaluation';
 
 const timeframes = ['1m', '5m', '15m', '1h', '4h', '1d'] as const;
 type Timeframe = (typeof timeframes)[number];
@@ -60,15 +62,40 @@ async function fetchCandles(interval: Timeframe): Promise<CandlePoint[]> {
 }
 
 function sma(values: CandlePoint[], period: number) {
-  return values.map((candle, index) => {
-    if (index + 1 < period) return null;
-    const slice = values.slice(index + 1 - period, index + 1);
-    const mean = slice.reduce((sum, item) => sum + item.close, 0) / period;
-    return { time: candle.time, value: mean };
-  }).filter((row): row is { time: UTCTimestamp; value: number } => row != null);
+  return values
+    .map((candle, index) => {
+      if (index + 1 < period) return null;
+      const slice = values.slice(index + 1 - period, index + 1);
+      const mean = slice.reduce((sum, item) => sum + item.close, 0) / period;
+      return { time: candle.time, value: mean };
+    })
+    .filter((row): row is { time: UTCTimestamp; value: number } => row != null);
 }
 
-export function MarketChart() {
+function levelSeries(
+  chart: IChartApi,
+  times: UTCTimestamp[],
+  value: number | null,
+  color: string,
+  title: string,
+): ISeriesApi<'Line'> | null {
+  if (value == null || !Number.isFinite(value) || times.length < 2) return null;
+  const series = chart.addSeries(LineSeries, {
+    color,
+    lineWidth: 1,
+    lineStyle: 2,
+    lastValueVisible: true,
+    title,
+    priceLineVisible: false,
+  });
+  series.setData([
+    { time: times[0]!, value },
+    { time: times[times.length - 1]!, value },
+  ]);
+  return series;
+}
+
+export function MarketChart({ levels }: { levels?: ChartLevels }) {
   const chartElement = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const [timeframe, setTimeframe] = useState<Timeframe>('15m');
@@ -104,6 +131,7 @@ export function MarketChart() {
     });
     volume.priceScale().applyOptions({ scaleMargins: { top: 0.78, bottom: 0 } });
     const ma = chart.addSeries(LineSeries, { color: '#82b5cf', lineWidth: 1 });
+    const overlays: Array<ISeriesApi<'Line'>> = [];
 
     const load = async () => {
       try {
@@ -123,9 +151,35 @@ export function MarketChart() {
           })),
         );
         ma.setData(sma(candles, 20));
+
+        while (overlays.length) {
+          const series = overlays.pop();
+          if (series) chart.removeSeries(series);
+        }
+        const times = candles.map((c) => c.time);
+        const entry =
+          levels?.entryLow ?? levels?.entryHigh ?? null;
+        const entrySeries = levelSeries(chart, times, entry, '#d9b46f', 'Entry');
+        if (entrySeries) overlays.push(entrySeries);
+        const inv = levelSeries(chart, times, levels?.invalidation ?? null, '#df8e91', 'Invalidation');
+        if (inv) overlays.push(inv);
+        const targetColors = ['#70c6a7', '#82b5cf', '#9ad7c0'];
+        for (const [index, target] of (levels?.targets ?? []).entries()) {
+          const series = levelSeries(
+            chart,
+            times,
+            target,
+            targetColors[index] ?? '#70c6a7',
+            `T${index + 1}`,
+          );
+          if (series) overlays.push(series);
+        }
+
         chart.timeScale().fitContent();
         const last = candles[candles.length - 1]!;
-        setStatus(`Live · last close $${last.close.toLocaleString('en-US', { maximumFractionDigits: 2 })}`);
+        setStatus(
+          `Live · last close $${last.close.toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+        );
       } catch (error) {
         if (!cancelled) {
           setStatus(error instanceof Error ? error.message : 'Failed to load candles');
@@ -141,7 +195,7 @@ export function MarketChart() {
       chart.remove();
       chartRef.current = null;
     };
-  }, [timeframe]);
+  }, [timeframe, levels?.entryLow, levels?.entryHigh, levels?.invalidation, levels?.targets?.join(',')]);
 
   return (
     <div>
@@ -168,8 +222,16 @@ export function MarketChart() {
           MA20
         </span>
         <span>
-          <i className="legend-volume" />
-          Volume
+          <i className="legend-vwap" />
+          Entry
+        </span>
+        <span>
+          <i className="legend-volume" style={{ background: '#df8e91' }} />
+          Invalidation
+        </span>
+        <span>
+          <i className="legend-candle" />
+          Targets
         </span>
         <span aria-live="polite">{status}</span>
       </div>
