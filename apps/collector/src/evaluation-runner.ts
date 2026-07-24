@@ -1,27 +1,50 @@
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import {
   candles,
   evaluationEvidence,
   evaluationOutcomes,
   featureSnapshots,
   fundingRates,
+  marketSnapshots,
   marketStateEvaluations,
   openInterestSnapshots,
   positionProposals,
   type Database,
 } from '@bme/database';
-import { evaluateMarket, type Candle, type MarketInputs } from '@bme/market-engine';
+import { evaluateMarket, type Candle, type FeatureSet, type MarketInputs, type MarketState } from '@bme/market-engine';
+import type { FlowDivergenceInterpretation, MarketSnapshotReference } from '@bme/shared-types';
+import { log } from './log.js';
+import { notifyChannel } from './notify.js';
+
+export type FlowEvaluationContext = {
+  spotCvd: number;
+  futuresCvd: number;
+  spotDelta: number;
+  futuresDelta: number;
+  divergence: FlowDivergenceInterpretation;
+};
 
 export type EvaluationOptions = {
   spotInstrumentId: number;
   futuresInstrumentId: number;
   reason: string;
   now?: number;
+  /** Freshness snapshot built from the collector's in-memory RollingMarketState. */
+  snapshotReference: MarketSnapshotReference;
+  flow?: FlowEvaluationContext;
 };
 
-function log(level: 'info' | 'warn' | 'error', message: string, details: Record<string, unknown> = {}) {
-  process.stdout.write(`${JSON.stringify({ level, message, service: 'collector', at: new Date().toISOString(), ...details })}\n`);
-}
+export type EvaluationResult = {
+  evaluationId: string;
+  proposalId: string;
+  marketSnapshotId: string;
+  tradeability: string;
+  direction: string;
+  spotPrice: string;
+  features: FeatureSet;
+  state: MarketState;
+  engineVersion: string;
+};
 
 function score(value: number): number {
   return Math.round(Math.max(-100, Math.min(100, value)));
@@ -29,6 +52,10 @@ function score(value: number): number {
 
 function decimalOrNull(value: number | string | null | undefined): string | null {
   return value == null || !Number.isFinite(Number(value)) ? null : String(value);
+}
+
+function toDate(value: string | null | undefined): Date | null {
+  return value ? new Date(value) : null;
 }
 
 function toEngineCandle(row: typeof candles.$inferSelect): Candle {
@@ -43,7 +70,10 @@ function toEngineCandle(row: typeof candles.$inferSelect): Candle {
   };
 }
 
-export async function runMarketEvaluation(db: Database, options: EvaluationOptions) {
+export async function runMarketEvaluation(
+  db: Database,
+  options: EvaluationOptions,
+): Promise<EvaluationResult | null> {
   const now = options.now ?? Date.now();
   let rows = await db
     .select()
@@ -86,6 +116,9 @@ export async function runMarketEvaluation(db: Database, options: EvaluationOptio
     openInterest: openInterest.reverse().map((row) => ({ timestamp: row.observedAt.getTime(), value: String(row.openInterest) })),
     spotPrice: spotLast[0] ? String(spotLast[0].close) : undefined,
     futuresPrice: futuresLast[0] ? String(futuresLast[0].close) : undefined,
+    spotCvd: options.flow?.spotCvd,
+    futuresCvd: options.flow?.futuresCvd,
+    flowDivergence: options.flow?.divergence,
     now,
   };
   const result = evaluateMarket(inputs);
@@ -98,10 +131,30 @@ export async function runMarketEvaluation(db: Database, options: EvaluationOptio
   };
 
   const persisted = await db.transaction(async (tx) => {
+    await tx
+      .insert(marketSnapshots)
+      .values({
+        id: options.snapshotReference.id,
+        evaluatedAt: new Date(options.snapshotReference.evaluatedAt),
+        spotTradeDataAt: toDate(options.snapshotReference.spotTradeDataAt),
+        futuresTradeDataAt: toDate(options.snapshotReference.futuresTradeDataAt),
+        spotBookDataAt: toDate(options.snapshotReference.spotBookDataAt),
+        futuresBookDataAt: toDate(options.snapshotReference.futuresBookDataAt),
+        candleDataAt: toDate(options.snapshotReference.candleDataAt),
+        openInterestDataAt: toDate(options.snapshotReference.openInterestDataAt),
+        fundingDataAt: toDate(options.snapshotReference.fundingDataAt),
+        markPriceDataAt: toDate(options.snapshotReference.markPriceDataAt),
+        dataQualityScore: options.snapshotReference.dataQualityScore,
+        dataQualityState: options.snapshotReference.dataQualityState,
+        engineVersion: options.snapshotReference.engineVersion,
+        featureVersion: options.snapshotReference.featureVersion,
+      })
+      .onConflictDoNothing();
+
     await tx.insert(featureSnapshots).values({
       instrumentId: options.spotInstrumentId,
       evaluatedAt: new Date(now),
-      timeframe: '15m',
+      timeframe: sourceTimeframe,
       close: latest.close,
       atr: result.features.atr,
       realizedVolatility: decimalOrNull(result.features.realizedVolatility),
@@ -113,7 +166,11 @@ export async function runMarketEvaluation(db: Database, options: EvaluationOptio
       fundingPercentile: decimalOrNull(result.features.fundingPercentile),
       basisBps: decimalOrNull(result.features.basisBps),
       structureState: result.features.structure,
-      experimentalFeatures: { dataQuality: result.features.dataQuality, aggression: result.features.aggression },
+      experimentalFeatures: {
+        dataQuality: result.features.dataQuality,
+        aggression: result.features.aggression,
+        flow: result.features.flow ?? null,
+      },
       featureVersion: result.features.version,
     });
     const [evaluation] = await tx.insert(marketStateEvaluations).values({
@@ -143,6 +200,7 @@ export async function runMarketEvaluation(db: Database, options: EvaluationOptio
         paths: result.decision.scenarios,
       },
       triggerReason: options.reason,
+      marketSnapshotId: options.snapshotReference.id,
       expiresAt: new Date(result.proposal.expiresAt),
     }).returning({ id: marketStateEvaluations.id });
     const status = result.proposal.direction === 'none'
@@ -196,10 +254,40 @@ export async function runMarketEvaluation(db: Database, options: EvaluationOptio
         outcomeEngineVersion: result.version,
       });
     }
-    return { evaluationId: evaluation!.id, proposalId: proposal!.id };
+    return { evaluationId: evaluation!.id, proposalId: proposal!.id, marketSnapshotId: options.snapshotReference.id };
   });
 
-  const response = { ...persisted, tradeability: result.state.tradeability, direction: result.proposal.direction, spotPrice: inputs.spotPrice ?? latest.close };
-  log('info', 'market evaluation persisted', { ...response, sourceTimeframe, reason: options.reason });
+  const response: EvaluationResult = {
+    ...persisted,
+    tradeability: result.state.tradeability,
+    direction: result.proposal.direction,
+    spotPrice: inputs.spotPrice ?? latest.close,
+    features: result.features,
+    state: result.state,
+    engineVersion: result.version,
+  };
+  log('info', 'market evaluation persisted', {
+    evaluationId: response.evaluationId,
+    proposalId: response.proposalId,
+    marketSnapshotId: response.marketSnapshotId,
+    tradeability: response.tradeability,
+    direction: response.direction,
+    spotPrice: response.spotPrice,
+    sourceTimeframe,
+    reason: options.reason,
+  });
+
+  await notifyChannel(db, 'market_state', {
+    evaluationId: response.evaluationId,
+    marketSnapshotId: response.marketSnapshotId,
+    tradeability: response.tradeability,
+    direction: response.direction,
+    spotPrice: response.spotPrice,
+    dataQualityScore: options.snapshotReference.dataQualityScore,
+    dataQualityState: options.snapshotReference.dataQualityState,
+    evaluatedAt: new Date(now).toISOString(),
+    reason: options.reason,
+  });
+
   return response;
 }
