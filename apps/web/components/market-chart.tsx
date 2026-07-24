@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CandlestickSeries,
   ColorType,
   HistogramSeries,
   LineSeries,
   createChart,
+  createSeriesMarkers,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
@@ -24,6 +25,17 @@ type CandlePoint = {
   close: number;
   volume: number;
 };
+
+export type UserTradeLevels = {
+  entryLow: number | null;
+  entryHigh: number | null;
+  stop: number | null;
+  invalidation: number | null;
+  liquidation: number | null;
+  targets: number[];
+};
+
+export type OverlayToggleKey = 'proposal' | 'user' | 'liquidations' | 'structure';
 
 function apiBase() {
   return (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001').replace(/\/$/, '');
@@ -61,6 +73,41 @@ async function fetchCandles(interval: Timeframe): Promise<CandlePoint[]> {
     .sort((a, b) => Number(a.time) - Number(b.time));
 }
 
+async function fetchLiquidations(interval: Timeframe): Promise<Array<{ time: UTCTimestamp; price: number; side: string }>> {
+  try {
+    const mapped = interval === '1m' || interval === '5m' ? interval : '5m';
+    const response = await fetch(`${apiBase()}/api/v1/market/liquidations?interval=${mapped}&limit=50`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) return [];
+    const json = (await response.json()) as {
+      data: { recentEvents: Array<{ eventTime: string; price: string | number; side: string }> };
+    };
+    return (json.data.recentEvents ?? [])
+      .map((event) => ({
+        time: Math.floor(new Date(event.eventTime).getTime() / 1000) as UTCTimestamp,
+        price: Number(event.price),
+        side: event.side,
+      }))
+      .filter((row) => Number.isFinite(row.price));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchStructureLevels(): Promise<Array<{ price: number; levelType: string }>> {
+  try {
+    const response = await fetch(`${apiBase()}/api/v1/market/levels?limit=10`, { cache: 'no-store' });
+    if (!response.ok) return [];
+    const json = (await response.json()) as { data: { items: Array<{ price: string | number; levelType: string }> } };
+    return (json.data.items ?? [])
+      .map((item) => ({ price: Number(item.price), levelType: item.levelType }))
+      .filter((row) => Number.isFinite(row.price));
+  } catch {
+    return [];
+  }
+}
+
 function sma(values: CandlePoint[], period: number) {
   return values
     .map((candle, index) => {
@@ -78,12 +125,13 @@ function levelSeries(
   value: number | null,
   color: string,
   title: string,
+  lineStyle: 0 | 1 | 2 | 3 | 4 = 2,
 ): ISeriesApi<'Line'> | null {
   if (value == null || !Number.isFinite(value) || times.length < 2) return null;
   const series = chart.addSeries(LineSeries, {
     color,
     lineWidth: 1,
-    lineStyle: 2,
+    lineStyle,
     lastValueVisible: true,
     title,
     priceLineVisible: false,
@@ -95,11 +143,38 @@ function levelSeries(
   return series;
 }
 
-export function MarketChart({ levels }: { levels?: ChartLevels }) {
+const TOGGLE_LABELS: Record<OverlayToggleKey, string> = {
+  proposal: 'System proposal',
+  user: 'Your trade levels',
+  liquidations: 'Liquidations',
+  structure: 'Structure levels',
+};
+
+export function MarketChart({
+  levels,
+  userLevels,
+  defaultToggles,
+}: {
+  levels?: ChartLevels;
+  userLevels?: UserTradeLevels;
+  defaultToggles?: Partial<Record<OverlayToggleKey, boolean>>;
+}) {
   const chartElement = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const [timeframe, setTimeframe] = useState<Timeframe>('15m');
   const [status, setStatus] = useState('Loading live candles…');
+  const availableToggles = useMemo<OverlayToggleKey[]>(() => {
+    const keys: OverlayToggleKey[] = ['proposal'];
+    if (userLevels) keys.push('user');
+    keys.push('liquidations', 'structure');
+    return keys;
+  }, [userLevels]);
+  const [toggles, setToggles] = useState<Record<OverlayToggleKey, boolean>>(() => ({
+    proposal: defaultToggles?.proposal ?? true,
+    user: defaultToggles?.user ?? true,
+    liquidations: defaultToggles?.liquidations ?? false,
+    structure: defaultToggles?.structure ?? false,
+  }));
 
   useEffect(() => {
     if (!chartElement.current) return;
@@ -131,7 +206,8 @@ export function MarketChart({ levels }: { levels?: ChartLevels }) {
     });
     volume.priceScale().applyOptions({ scaleMargins: { top: 0.78, bottom: 0 } });
     const ma = chart.addSeries(LineSeries, { color: '#82b5cf', lineWidth: 1 });
-    const overlays: Array<ISeriesApi<'Line'>> = [];
+    const overlays: Array<ISeriesApi<'Line'> | ISeriesApi<'Histogram'>> = [];
+    let liquidationMarkerSeries: ISeriesApi<'Line'> | null = null;
 
     const load = async () => {
       try {
@@ -154,25 +230,74 @@ export function MarketChart({ levels }: { levels?: ChartLevels }) {
 
         while (overlays.length) {
           const series = overlays.pop();
-          if (series) chart.removeSeries(series);
+          if (series) chart.removeSeries(series as ISeriesApi<'Line'>);
         }
+        if (liquidationMarkerSeries) {
+          chart.removeSeries(liquidationMarkerSeries);
+          liquidationMarkerSeries = null;
+        }
+
         const times = candles.map((c) => c.time);
-        const entry =
-          levels?.entryLow ?? levels?.entryHigh ?? null;
-        const entrySeries = levelSeries(chart, times, entry, '#d9b46f', 'Entry');
-        if (entrySeries) overlays.push(entrySeries);
-        const inv = levelSeries(chart, times, levels?.invalidation ?? null, '#df8e91', 'Invalidation');
-        if (inv) overlays.push(inv);
-        const targetColors = ['#70c6a7', '#82b5cf', '#9ad7c0'];
-        for (const [index, target] of (levels?.targets ?? []).entries()) {
-          const series = levelSeries(
-            chart,
-            times,
-            target,
-            targetColors[index] ?? '#70c6a7',
-            `T${index + 1}`,
-          );
-          if (series) overlays.push(series);
+
+        if (toggles.proposal) {
+          const entry = levels?.entryLow ?? levels?.entryHigh ?? null;
+          const entrySeries = levelSeries(chart, times, entry, '#d9b46f', 'Proposal entry');
+          if (entrySeries) overlays.push(entrySeries);
+          const inv = levelSeries(chart, times, levels?.invalidation ?? null, '#df8e91', 'Proposal invalidation');
+          if (inv) overlays.push(inv);
+          const targetColors = ['#70c6a7', '#82b5cf', '#9ad7c0'];
+          for (const [index, target] of (levels?.targets ?? []).entries()) {
+            const series = levelSeries(chart, times, target, targetColors[index] ?? '#70c6a7', `Proposal T${index + 1}`);
+            if (series) overlays.push(series);
+          }
+        }
+
+        if (toggles.user && userLevels) {
+          const entry = userLevels.entryLow ?? userLevels.entryHigh ?? null;
+          const entrySeries = levelSeries(chart, times, entry, '#f2c879', 'Your entry', 0);
+          if (entrySeries) overlays.push(entrySeries);
+          const stopSeries = levelSeries(chart, times, userLevels.stop, '#e88b8b', 'Your stop', 0);
+          if (stopSeries) overlays.push(stopSeries);
+          const invSeries = levelSeries(chart, times, userLevels.invalidation, '#c96a6a', 'Invalidation', 1);
+          if (invSeries) overlays.push(invSeries);
+          const liqSeries = levelSeries(chart, times, userLevels.liquidation, '#ff5a5a', 'Liquidation', 3);
+          if (liqSeries) overlays.push(liqSeries);
+          const targetColors = ['#8fe3c2', '#a7d8f0', '#c9f0dc'];
+          for (const [index, target] of userLevels.targets.entries()) {
+            const series = levelSeries(chart, times, target, targetColors[index] ?? '#8fe3c2', `Your T${index + 1}`, 0);
+            if (series) overlays.push(series);
+          }
+        }
+
+        if (toggles.structure) {
+          const structureLevels = await fetchStructureLevels();
+          for (const level of structureLevels) {
+            const color = level.levelType === 'support' ? '#5fa88f66' : '#c9787c66';
+            const series = levelSeries(chart, times, level.price, color, level.levelType, 3);
+            if (series) overlays.push(series);
+          }
+        }
+
+        if (toggles.liquidations) {
+          const liquidations = await fetchLiquidations(timeframe);
+          if (liquidations.length > 0 && !cancelled) {
+            liquidationMarkerSeries = chart.addSeries(LineSeries, {
+              color: 'transparent',
+              lineVisible: false,
+              lastValueVisible: false,
+              priceLineVisible: false,
+            });
+            createSeriesMarkers(
+              liquidationMarkerSeries,
+              liquidations.map((event) => ({
+                time: event.time,
+                position: event.side === 'sell' ? 'aboveBar' : 'belowBar',
+                color: event.side === 'sell' ? '#df8e91' : '#70c6a7',
+                shape: event.side === 'sell' ? 'arrowDown' : 'arrowUp',
+                size: 0.6,
+              })),
+            );
+          }
         }
 
         chart.timeScale().fitContent();
@@ -195,7 +320,23 @@ export function MarketChart({ levels }: { levels?: ChartLevels }) {
       chart.remove();
       chartRef.current = null;
     };
-  }, [timeframe, levels?.entryLow, levels?.entryHigh, levels?.invalidation, levels?.targets?.join(',')]);
+  }, [
+    timeframe,
+    levels?.entryLow,
+    levels?.entryHigh,
+    levels?.invalidation,
+    levels?.targets?.join(','),
+    userLevels?.entryLow,
+    userLevels?.entryHigh,
+    userLevels?.stop,
+    userLevels?.invalidation,
+    userLevels?.liquidation,
+    userLevels?.targets?.join(','),
+    toggles.proposal,
+    toggles.user,
+    toggles.structure,
+    toggles.liquidations,
+  ]);
 
   return (
     <div>
@@ -210,6 +351,18 @@ export function MarketChart({ levels }: { levels?: ChartLevels }) {
           >
             {item}
           </button>
+        ))}
+      </div>
+      <div className="overlay-toggles" role="group" aria-label="Chart overlays">
+        {availableToggles.map((key) => (
+          <label key={key} className="overlay-toggle">
+            <input
+              type="checkbox"
+              checked={toggles[key]}
+              onChange={(event) => setToggles((prev) => ({ ...prev, [key]: event.target.checked }))}
+            />
+            {TOGGLE_LABELS[key]}
+          </label>
         ))}
       </div>
       <div className="chart-legend">
@@ -228,10 +381,6 @@ export function MarketChart({ levels }: { levels?: ChartLevels }) {
         <span>
           <i className="legend-volume" style={{ background: '#df8e91' }} />
           Invalidation
-        </span>
-        <span>
-          <i className="legend-candle" />
-          Targets
         </span>
         <span aria-live="polite">{status}</span>
       </div>

@@ -1,9 +1,24 @@
 import { Dashboard } from '../../../components/dashboard';
-import { loadEvaluation } from '../../../lib/evaluation';
+import { loadEvaluation, loadRecentChanges } from '../../../lib/evaluation';
+import { loadDataQuality, loadHealth } from '../../../lib/health';
 
 export const dynamic = 'force-dynamic';
 
 export default async function EvaluationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  return <Dashboard evaluation={await loadEvaluation(id)} frozen />;
+  const [evaluation, health, dataQuality, recentChanges] = await Promise.all([
+    loadEvaluation(id),
+    loadHealth(),
+    loadDataQuality(),
+    loadRecentChanges(),
+  ]);
+  return (
+    <Dashboard
+      evaluation={evaluation}
+      health={health}
+      dataQuality={dataQuality}
+      recentChanges={recentChanges}
+      frozen
+    />
+  );
 }

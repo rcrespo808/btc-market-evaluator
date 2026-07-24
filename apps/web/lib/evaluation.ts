@@ -23,6 +23,12 @@ export type Scenario = {
   probabilityHint?: 'favored' | 'base' | 'counter';
 };
 export type IfThen = { when: string; then: string };
+export type DataQualityState = 'excellent' | 'good' | 'degraded' | 'poor' | 'unusable';
+export type EvaluationDataQuality = {
+  score: number;
+  state: DataQualityState;
+  updatedAt: string;
+};
 export type EntryEvaluation = {
   status: 'active' | 'watching' | 'abstain';
   activation: string;
@@ -76,6 +82,9 @@ export type Evaluation = {
   supports: Evidence[];
   contradicts: Evidence[];
   scenarios: Scenario[];
+  flowDivergence: string;
+  dataQuality: EvaluationDataQuality;
+  evaluatedAt: string;
 };
 
 function moneyRange(low: number | null, high: number | null): string {
@@ -105,6 +114,9 @@ export const demoEvaluation: Evaluation = {
   tradeability: 'No trade',
   confidence: 58,
   risk: 'Elevated',
+  flowDivergence: 'spot_led',
+  dataQuality: { score: 96, state: 'excellent', updatedAt: '2026-07-23T07:15:00.000Z' },
+  evaluatedAt: '2026-07-23T07:15:00.000Z',
   dimensions: [
     {
       key: 'Structure',
@@ -125,7 +137,7 @@ export const demoEvaluation: Evaluation = {
       contradict: 'Spot CVD stable',
     },
     {
-      key: 'Pressure',
+      key: 'Leverage Pressure',
       score: -42,
       label: 'Long crowded',
       direction: 'bearish',
@@ -134,13 +146,22 @@ export const demoEvaluation: Evaluation = {
       contradict: 'No liquidation cascade',
     },
     {
-      key: 'Temperature',
+      key: 'Volatility',
       score: 9,
       label: 'Warming',
       direction: 'neutral',
       explanation: 'Realized range is below average, with volatility beginning to expand.',
       support: 'ATR turns higher',
       contradict: 'Volume remains thin',
+    },
+    {
+      key: 'Liquidations',
+      score: -18,
+      label: 'Long-side cascade risk',
+      direction: 'bearish',
+      explanation: 'Long liquidation notional outweighs shorts near the local high, leaving crowded longs exposed.',
+      support: 'No cascade in the last 15m',
+      contradict: 'Long liquidation notional 3x short side',
     },
   ],
   proposal: {
@@ -396,6 +417,74 @@ export async function loadEvaluation(id?: string): Promise<Evaluation> {
   }
 }
 
+export type RecentChange = {
+  at: string;
+  summary: string;
+  fields: string[];
+};
+
+const CHANGE_FIELDS: Array<{ key: string; label: string }> = [
+  { key: 'structuralRegime', label: 'Structural regime' },
+  { key: 'tacticalCondition', label: 'Tactical condition' },
+  { key: 'tradeability', label: 'Tradeability' },
+  { key: 'positioningState', label: 'Positioning' },
+  { key: 'flowState', label: 'Flow' },
+  { key: 'volatilityState', label: 'Volatility' },
+];
+
+/** Loads the last N market-state records and surfaces only meaningful state transitions. */
+export async function loadRecentChanges(limit = 12): Promise<RecentChange[]> {
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL;
+  const demoMode = process.env.NEXT_PUBLIC_DEMO_MODE === 'true';
+  if (!apiUrl || demoMode) {
+    return [
+      {
+        at: '2026-07-23T06:15:00.000Z',
+        summary: 'Tactical condition changed from consolidation to breakout attempt.',
+        fields: ['tacticalCondition'],
+      },
+      {
+        at: '2026-07-23T04:00:00.000Z',
+        summary: 'Positioning shifted from balanced to long crowded.',
+        fields: ['positioningState'],
+      },
+      {
+        at: '2026-07-22T22:00:00.000Z',
+        summary: 'Structural regime changed from range to transition.',
+        fields: ['structuralRegime'],
+      },
+    ];
+  }
+  const base = apiUrl.replace(/\/$/, '');
+  try {
+    const response = await fetch(`${base}/api/v1/market-state/history?limit=${limit}`, { cache: 'no-store' });
+    if (!response.ok) return [];
+    const json = (await response.json()) as { data: { items: Array<Record<string, unknown>> } };
+    const items = [...(json.data.items ?? [])].reverse();
+    const changes: RecentChange[] = [];
+    for (let i = 1; i < items.length; i += 1) {
+      const prev = items[i - 1]!;
+      const current = items[i]!;
+      const changedFields = CHANGE_FIELDS.filter(({ key }) => String(prev[key] ?? '') !== String(current[key] ?? ''));
+      if (changedFields.length === 0) continue;
+      const summary = changedFields
+        .map(
+          ({ key, label }) =>
+            `${label} changed from ${String(prev[key] ?? 'unknown').replaceAll('_', ' ')} to ${String(current[key] ?? 'unknown').replaceAll('_', ' ')}.`,
+        )
+        .join(' ');
+      changes.push({
+        at: String(current.evaluatedAt ?? new Date().toISOString()),
+        summary,
+        fields: changedFields.map((f) => f.key),
+      });
+    }
+    return changes.reverse().slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
 function mapApiToEvaluation(
   state: Record<string, unknown>,
   proposal: Record<string, unknown>,
@@ -406,12 +495,19 @@ function mapApiToEvaluation(
     state.dimensions && typeof state.dimensions === 'object' && !Array.isArray(state.dimensions)
       ? (state.dimensions as Record<string, Record<string, unknown>>)
       : {};
-  const dimensions = (['structure', 'flow', 'pressure', 'temperature'] as const)
+  const DIMENSION_LABELS: Record<string, string> = {
+    structure: 'Structure',
+    flow: 'Flow',
+    pressure: 'Leverage Pressure',
+    temperature: 'Volatility',
+    liquidations: 'Liquidations',
+  };
+  const dimensions = (['structure', 'flow', 'pressure', 'temperature', 'liquidations'] as const)
     .map((key) => {
       const dimension = liveDimensions[key];
       if (!dimension) return null;
       return {
-        key: key.charAt(0).toUpperCase() + key.slice(1),
+        key: DIMENSION_LABELS[key] ?? key,
         score: Number(dimension.score ?? 0),
         label: String(dimension.label ?? key),
         direction: (dimension.direction as Direction) ?? 'neutral',
@@ -501,10 +597,30 @@ function mapApiToEvaluation(
           },
         ]);
 
+  const dataQualityScoreRaw = num(state.dataQualityScore);
+  const dataQualityScore = dataQualityScoreRaw ?? demoEvaluation.dataQuality.score;
+  const dataQualityState: DataQualityState =
+    dataQualityScore >= 85
+      ? 'excellent'
+      : dataQualityScore >= 70
+        ? 'good'
+        : dataQualityScore >= 50
+          ? 'degraded'
+          : dataQualityScore >= 30
+            ? 'poor'
+            : 'unusable';
+
   return {
     ...demoEvaluation,
     id,
     createdAt: String(proposal.createdAt ?? state.evaluatedAt ?? demoEvaluation.createdAt),
+    evaluatedAt: String(state.evaluatedAt ?? demoEvaluation.evaluatedAt),
+    flowDivergence: String(state.flowDivergence ?? demoEvaluation.flowDivergence),
+    dataQuality: {
+      score: dataQualityScore,
+      state: dataQualityState,
+      updatedAt: String(state.evaluatedAt ?? demoEvaluation.dataQuality.updatedAt),
+    },
     structural: String(state.structuralRegime ?? demoEvaluation.structural).replaceAll('_', ' '),
     tactical: String(state.tacticalCondition ?? demoEvaluation.tactical).replaceAll('_', ' '),
     positioning: String(state.positioningState ?? demoEvaluation.positioning).replaceAll('_', ' '),
