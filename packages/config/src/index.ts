@@ -23,6 +23,8 @@ export const EnvSchema = z
 
   API_PORT: z.coerce.number().int().positive().default(3001),
   COLLECTOR_PORT: z.coerce.number().int().positive().default(3002),
+  /** Comma-separated list of allowed browser origins for the API's CORS policy in production. */
+  CORS_ALLOWED_ORIGINS: z.string().optional(),
 
   ORDER_BOOK_SNAPSHOT_INTERVAL_MS: z.coerce.number().int().positive().default(2000),
   OPEN_INTEREST_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(60_000),
@@ -68,7 +70,12 @@ let cached: AppConfig | null = null;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (cached) return cached;
-  const parsed = EnvSchema.safeParse(env);
+  // Render (and most PaaS providers) inject PORT for web services and route traffic
+  // to it; prefer it over API_PORT whenever API_PORT hasn't been explicitly configured,
+  // so the app always binds to the port the platform actually expects.
+  const effectiveEnv =
+    env.PORT && !env.API_PORT ? { ...env, API_PORT: env.PORT } : env;
+  const parsed = EnvSchema.safeParse(effectiveEnv);
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((i) => `  - ${i.path.join('.')}: ${i.message}`)

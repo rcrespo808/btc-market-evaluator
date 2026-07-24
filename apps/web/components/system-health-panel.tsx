@@ -72,6 +72,9 @@ export function SystemHealthPanel({
         {dataQuality.staleStreams.length > 0 && (
           <p className="conclusion-copy conclusion-risk">Stale: {dataQuality.staleStreams.join(', ')}</p>
         )}
+        {initialHealth.error && (
+          <p className="conclusion-copy conclusion-risk">API unreachable: {initialHealth.error}</p>
+        )}
       </Panel>
 
       <div className="collector-grid">

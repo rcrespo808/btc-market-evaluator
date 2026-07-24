@@ -26,4 +26,16 @@ describe('config', () => {
   it('caps leverage at 5', () => {
     expect(EngineThresholds.maxLeverage).toBe(5);
   });
+
+  it('falls back to PORT for API_PORT when API_PORT is not set (Render, Heroku, etc.)', () => {
+    resetConfigCache();
+    const cfg = loadConfig({ DEMO_MODE: 'true', PORT: '10000' });
+    expect(cfg.API_PORT).toBe(10000);
+  });
+
+  it('prefers an explicit API_PORT over PORT when both are set', () => {
+    resetConfigCache();
+    const cfg = loadConfig({ DEMO_MODE: 'true', PORT: '10000', API_PORT: '4001' });
+    expect(cfg.API_PORT).toBe(4001);
+  });
 });

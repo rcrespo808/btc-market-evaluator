@@ -3,6 +3,8 @@ import type { BinanceDepthSnapshot, DepthDiffEvent, OrderBookFeatureSet, PriceLe
 
 type SnapshotLoader = () => Promise<BinanceDepthSnapshot>;
 
+export type OrderBookMarket = 'spot' | 'futures';
+
 export class LocalOrderBook {
   private readonly bids = new Map<string, string>();
   private readonly asks = new Map<string, string>();
@@ -11,8 +13,14 @@ export class LocalOrderBook {
   private lastUpdatedAt: number | null = null;
   private syncing = false;
   private hasAppliedDiff = false;
+  private resyncQueued = false;
 
-  public constructor(private readonly snapshotLoader: SnapshotLoader, private readonly now: () => number = Date.now) {}
+  public constructor(
+    private readonly snapshotLoader: SnapshotLoader,
+    private readonly now: () => number = Date.now,
+    /** Futures uses different first-event bridging rules than spot. */
+    private readonly market: OrderBookMarket = 'spot',
+  ) {}
 
   public get ready(): boolean { return this.lastUpdateId !== null && !this.syncing; }
   public get updateId(): number | null { return this.lastUpdateId; }
@@ -32,15 +40,14 @@ export class LocalOrderBook {
 
       const buffered = this.buffered;
       this.buffered = [];
-      const firstApplicable = buffered.findIndex((event) =>
-        event.firstUpdateId <= snapshot.lastUpdateId + 1 && event.finalUpdateId >= snapshot.lastUpdateId + 1,
-      );
+      const firstApplicable = buffered.findIndex((event) => this.isFirstApplicable(event, snapshot.lastUpdateId));
       if (firstApplicable === -1 && buffered.length > 0) {
         return;
       }
       for (const event of firstApplicable === -1 ? [] : buffered.slice(firstApplicable)) this.applySynchronized(event);
     } finally {
       this.syncing = false;
+      this.resyncQueued = false;
     }
   }
 
@@ -50,6 +57,15 @@ export class LocalOrderBook {
       return;
     }
     this.applySynchronized(event);
+  }
+
+  private isFirstApplicable(event: DepthDiffEvent, snapshotLastUpdateId: number): boolean {
+    if (this.market === 'futures') {
+      // USD-M: first event must bridge the snapshot with U <= lastUpdateId AND u >= lastUpdateId
+      return event.firstUpdateId <= snapshotLastUpdateId && event.finalUpdateId >= snapshotLastUpdateId;
+    }
+    // Spot: U <= lastUpdateId+1 AND u >= lastUpdateId+1
+    return event.firstUpdateId <= snapshotLastUpdateId + 1 && event.finalUpdateId >= snapshotLastUpdateId + 1;
   }
 
   public snapshot(limit = 1_000): BinanceDepthSnapshot {
@@ -66,15 +82,20 @@ export class LocalOrderBook {
 
   private applySynchronized(event: DepthDiffEvent): void {
     if (this.lastUpdateId === null) return;
-    if (event.finalUpdateId <= this.lastUpdateId) return;
-    const expected = this.lastUpdateId + 1;
-    const validFirstEvent = event.firstUpdateId <= expected && event.finalUpdateId >= expected;
-    const validNextEvent = event.previousFinalUpdateId === undefined
-      ? this.hasAppliedDiff
-        ? event.firstUpdateId === expected
-        : validFirstEvent
-      : event.previousFinalUpdateId === this.lastUpdateId;
-    if (!validFirstEvent || !validNextEvent) {
+    if (event.finalUpdateId < this.lastUpdateId) return;
+    if (event.finalUpdateId === this.lastUpdateId) return;
+
+    let valid = false;
+    if (!this.hasAppliedDiff) {
+      valid = this.isFirstApplicable(event, this.lastUpdateId);
+    } else if (event.previousFinalUpdateId !== undefined) {
+      // Futures (and newer spot) events carry `pu` — must equal prior `u`
+      valid = event.previousFinalUpdateId === this.lastUpdateId;
+    } else {
+      valid = event.firstUpdateId === this.lastUpdateId + 1;
+    }
+
+    if (!valid) {
       void this.resync();
       return;
     }
@@ -86,6 +107,11 @@ export class LocalOrderBook {
   }
 
   private async resync(): Promise<void> {
+    if (this.resyncQueued || this.syncing) {
+      this.resyncQueued = true;
+      return;
+    }
+    this.resyncQueued = true;
     this.lastUpdateId = null;
     this.hasAppliedDiff = false;
     await this.synchronize();

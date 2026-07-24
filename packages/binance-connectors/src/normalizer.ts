@@ -12,7 +12,13 @@ export function normalizeBinanceEvent(
     ? input.data
     : input) as BinanceEventPayload;
   const symbol = stringValue(payload.s) ?? '';
-  const eventType = stringValue(payload.e) ?? stringValue(input.stream)?.split('@')[1] ?? 'unknown';
+  const eventTypeRaw = stringValue(payload.e) ?? stringValue(input.stream)?.split('@').slice(1).join('@') ?? 'unknown';
+  const eventType =
+    eventTypeRaw === 'markPrice' || eventTypeRaw.startsWith('markPrice@')
+      ? 'markPriceUpdate'
+      : eventTypeRaw === 'depth' || eventTypeRaw.startsWith('depth@')
+        ? 'depthUpdate'
+        : eventTypeRaw;
   const exchangeTimestamp = numberValue(payload.E) ?? numberValue(payload.T) ?? context.receivedTimestamp ?? Date.now();
   const receivedTimestamp = context.receivedTimestamp ?? Date.now();
   const sequenceId = stringValue(payload.u) ?? stringValue(payload.a) ?? stringValue(payload.t) ?? null;
