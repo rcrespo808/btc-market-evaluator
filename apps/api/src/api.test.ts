@@ -6,7 +6,9 @@ import { buildApp } from './app.js';
 import { demoInstrument, demoMarketStates, demoProposals } from './demo/fixtures.js';
 
 const TEST_DATABASE_URL =
-  process.env.TEST_DATABASE_URL ?? 'postgresql://bme:bme@localhost:5432/btc_market_evaluator_test';
+  process.env.DATABASE_URL ??
+  process.env.TEST_DATABASE_URL ??
+  'postgresql://bme:bme@localhost:5432/btc_market_evaluator';
 const TEST_JWT_SECRET = 'unit-test-only-supabase-jwt-secret-value';
 
 function liveEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
