@@ -22,7 +22,7 @@
     "@bme/database": "workspace:*",
     "@bme/market-engine": "workspace:*",
     "@bme/shared-types": "workspace:*",
-    "drizzle-orm": "^0.38.3",
+    "drizzle-orm": "^0.45.2",
     "fastify": "^5.2.1",
     "web-push": "^3.6.7"
   },
