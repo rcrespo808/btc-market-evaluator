@@ -22,7 +22,7 @@
     "@bme/config": "workspace:*",
     "@bme/shared-types": "workspace:*",
     "ws": "^8.18.0",
-    "zod": "^3.24.1"
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
