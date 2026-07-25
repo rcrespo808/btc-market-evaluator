@@ -1,0 +1,100 @@
+services:
+  # Fastify API — public HTTP + WebSocket surface consumed by the Vercel-hosted web app.
+  - type: web
+    name: bme-api
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerContext: .
+    dockerfilePath: docker/Dockerfile.api
+    healthCheckPath: /live
+    maxShutdownDelaySeconds: 60
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - key: DEMO_MODE
+        value: "false"
+      # Render injects PORT automatically for web services; @bme/config falls back
+      # to it when API_PORT isn't set, so the app always binds where Render expects.
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://btc-market-evaluator-web.vercel.app
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false
+      - key: LARGE_TRADE_NOTIONAL_USD
+        value: "100000"
+      - key: LARGE_TRADE_PERCENTILE
+        value: "95"
+
+  # Binance market-data collector — background worker, no public port.
+  # Health is reported by writing heartbeats to the collector_health table,
+  # not via an HTTP health check (Render workers don't support one).
+  - type: worker
+    name: bme-collector
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerContext: .
+    dockerfilePath: docker/Dockerfile.collector
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - key: DEMO_MODE
+        value: "false"
+      - key: COLLECTOR_PORT
+        value: "3002"
+      - key: BINANCE_SPOT_REST_URL
+        value: https://api.binance.com
+      - key: BINANCE_SPOT_WS_URL
+        value: wss://stream.binance.com:9443
+      - key: BINANCE_FUTURES_REST_URL
+        value: https://fapi.binance.com
+      - key: BINANCE_FUTURES_WS_URL
+        value: wss://fstream.binance.com
+      - key: ORDER_BOOK_SNAPSHOT_INTERVAL_MS
+        value: "2000"
+      - key: OPEN_INTEREST_POLL_INTERVAL_MS
+        value: "60000"
+      - key: EVALUATION_INTERVAL_MS
+        value: "60000"
+      - key: RAW_TRADE_RETENTION_DAYS
+        value: "14"
+      - key: ORDER_BOOK_RETENTION_DAYS
+        value: "90"
+      - key: ENABLE_RAW_TRADE_STORAGE
+        value: "true"
+      - key: ENABLE_ORDER_BOOK_COLLECTION
+        value: "true"
+      - key: LARGE_TRADE_NOTIONAL_USD
+        value: "100000"
+      - key: LARGE_TRADE_PERCENTILE
+        value: "95"
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false

@@ -45,9 +45,15 @@ export abstract class BinanceWebSocketClient extends EventEmitter {
 
   public subscribe(symbol: string, stream: string): void {
     const name = streamName(symbol, stream);
+    this.subscribeRaw(name);
+  }
+  /** Subscribe using a fully-formed stream name (e.g. `!forceOrder@arr`). */
+  public subscribeRaw(name: string): void {
     if (this.streams.has(name)) return;
     this.streams.add(name);
-    if (this.socket?.readyState === this.WebSocketConstructor.OPEN) this.socket.send(JSON.stringify({ method: 'SUBSCRIBE', params: [name], id: this.now() }));
+    if (this.socket?.readyState === this.WebSocketConstructor.OPEN) {
+      this.socket.send(JSON.stringify({ method: 'SUBSCRIBE', params: [name], id: this.now() }));
+    }
   }
   public unsubscribe(symbol: string, stream: string): void {
     const name = streamName(symbol, stream);
@@ -149,8 +155,15 @@ export class BinanceFuturesWebSocketClient extends BinanceWebSocketClient {
   }
   public kline(symbol: string, interval: string): void { this.subscribe(symbol, `kline_${interval}`); }
   public aggTrade(symbol: string): void { this.subscribe(symbol, 'aggTrade'); }
+  /**
+   * Individual trade stream. Prefer this when `@aggTrade` is unavailable on the
+   * local network path (observed: depth/trade/bookTicker work, aggTrade silent).
+   */
+  public trade(symbol: string): void { this.subscribe(symbol, 'trade'); }
   public markPrice(symbol: string, interval = '1s'): void { this.subscribe(symbol, `markPrice@${interval}`); }
   public bookTicker(symbol: string): void { this.subscribe(symbol, 'bookTicker'); }
   public depth(symbol: string): void { this.subscribe(symbol, 'depth@100ms'); }
   public forceOrder(symbol: string): void { this.subscribe(symbol, 'forceOrder'); }
+  /** All-market liquidation stream (may be restricted on some network paths). */
+  public allForceOrders(): void { this.subscribeRaw('!forceOrder@arr'); }
 }

@@ -48,7 +48,7 @@ jobs:
       - run: pnpm db:migrate
       - run: pnpm test
       - name: Build packages and apps (skip web standalone flake on CI optional)
-        run: pnpm build --filter=!@bme/web
+        run: pnpm build --filter='!@bme/web'
       - name: Build web
         run: pnpm --filter @bme/web build
         env:

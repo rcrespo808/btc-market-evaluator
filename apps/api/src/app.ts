@@ -1,4 +1,5 @@
-import cors from '@fastify/cors';
+import type { AppConfig } from '@bme/config';
+import cors, { type FastifyCorsOptions } from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
@@ -19,6 +20,31 @@ import { tradesRoutes } from './routes/trades.js';
 import { wsRoutes } from './routes/ws.js';
 import { RealtimeHub } from './realtime/hub.js';
 import { demoRoutes } from './demo/playback.js';
+
+/**
+ * Production CORS policy: only the configured Vercel domain(s) (or CORS_ALLOWED_ORIGINS)
+ * may call the API from a browser — no wildcard on authenticated routes. Non-production
+ * environments (dev, test, demo) reflect any origin for local tooling convenience.
+ */
+function resolveCorsOrigin(config: AppConfig): NonNullable<FastifyCorsOptions['origin']> {
+  if (config.NODE_ENV !== 'production') return true;
+
+  const defaultOrigins = ['https://btc-market-evaluator-web.vercel.app'];
+  const configured = (config.CORS_ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  const allowed = new Set([...defaultOrigins, ...configured]);
+
+  return (origin, callback) => {
+    // Non-browser / server-to-server requests (curl, health checks) send no Origin header.
+    if (!origin || allowed.has(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(new Error(`Origin ${origin} is not allowed by CORS policy.`), false);
+  };
+}
 
 export interface BuiltApp {
   app: FastifyInstance;
@@ -53,7 +79,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   });
 
   await app.register(helmet);
-  await app.register(cors, { origin: true, credentials: false });
+  await app.register(cors, { origin: resolveCorsOrigin(ctx.config), credentials: false });
   await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
   await app.register(websocket);
   await app.register(swagger, {

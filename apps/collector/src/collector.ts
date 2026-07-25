@@ -84,7 +84,16 @@ type CollectorMetrics = {
   lastEvaluationLatencyMs: number | null;
 };
 
-type AggTradePayload = { a: number; p: string; q: string; f: number; l: number; T: number; m: boolean };
+type AggTradePayload = {
+  a?: number;
+  t?: number;
+  p: string;
+  q: string;
+  f?: number;
+  l?: number;
+  T: number;
+  m: boolean;
+};
 type DepthUpdatePayload = {
   E?: number;
   s?: string;
@@ -95,9 +104,28 @@ type DepthUpdatePayload = {
   a: [string, string][];
 };
 type ForceOrderPayload = {
-  o: { s: string; S: 'BUY' | 'SELL'; q: string; p: string; ap: string; T: number };
+  e?: string;
+  E?: number;
+  o?: { s: string; S: 'BUY' | 'SELL'; q: string; p: string; ap: string; T: number };
+  // `!forceOrder@arr` sometimes delivers the order object at the top level.
+  s?: string;
+  S?: 'BUY' | 'SELL';
+  q?: string;
+  p?: string;
+  ap?: string;
+  T?: number;
 };
 type MarkPricePayload = { E?: number; p: string; i?: string; r?: string; T?: number };
+type BookTickerPayload = { E?: number; s?: string; b: string; a: string; B?: string; A?: string; T?: number };
+
+/** Map stream-name fragments (e.g. markPrice@1s → markPrice) onto payload event types. */
+function normalizeEventType(eventType: string): string {
+  if (eventType === 'markPrice' || eventType.startsWith('markPrice@')) return 'markPriceUpdate';
+  if (eventType === 'depth' || eventType.startsWith('depth@')) return 'depthUpdate';
+  if (eventType === 'trade') return 'aggTrade';
+  if (eventType === 'bookTicker') return 'bookTicker';
+  return eventType;
+}
 
 function emptyStreamState(): StreamState {
   return { connected: false, reconnectCount: 0, gapCount: 0 };
@@ -128,8 +156,8 @@ export class BinanceCollector {
 
   private readonly spotRest = new BinanceSpotRestClient({ baseUrl: this.config.BINANCE_SPOT_REST_URL });
   private readonly futuresRest = new BinanceFuturesRestClient({ baseUrl: this.config.BINANCE_FUTURES_REST_URL });
-  private readonly spotBook = new LocalOrderBook(() => this.spotRest.depth(SYMBOL, 1000));
-  private readonly futuresBook = new LocalOrderBook(() => this.futuresRest.depth(SYMBOL, 1000));
+  private readonly spotBook = new LocalOrderBook(() => this.spotRest.depth(SYMBOL, 1000), Date.now, 'spot');
+  private readonly futuresBook = new LocalOrderBook(() => this.futuresRest.depth(SYMBOL, 1000), Date.now, 'futures');
   private spotWs: BinanceSpotWebSocketClient | null = null;
   private futuresWs: BinanceFuturesWebSocketClient | null = null;
   private spotEverConnected = false;
@@ -181,22 +209,26 @@ export class BinanceCollector {
     }
 
     await this.ensureInstrument();
-    await this.initialRestSync();
 
     this.spotWs = new BinanceSpotWebSocketClient();
     this.futuresWs = new BinanceFuturesWebSocketClient();
     this.wireWebSocketClient(this.spotWs, 'spot');
     this.wireWebSocketClient(this.futuresWs, 'futures');
 
+    // Binance local-book sequence: open WS + buffer, THEN fetch REST snapshot.
     this.spotWs.aggTrade(SYMBOL);
     this.spotWs.depth(SYMBOL);
-    this.futuresWs.aggTrade(SYMBOL);
+    // Prefer `@trade` on futures — `@aggTrade` is silent on some network paths.
+    this.futuresWs.trade(SYMBOL);
     this.futuresWs.depth(SYMBOL);
+    this.futuresWs.bookTicker(SYMBOL);
     this.futuresWs.markPrice(SYMBOL, '1s');
     this.futuresWs.forceOrder(SYMBOL);
+    this.futuresWs.allForceOrders();
     this.spotWs.start();
     this.futuresWs.start();
 
+    await this.initialRestSync();
     await this.requestReevaluation('startup');
 
     this.timerHandles = [
@@ -233,7 +265,7 @@ export class BinanceCollector {
       'futures_book',
       Math.max(EVENT_STALE_MS, this.config.ORDER_BOOK_SNAPSHOT_INTERVAL_MS * 5),
     );
-    const markFresh = fresh('mark');
+    const markFresh = fresh('mark', Math.max(EVENT_STALE_MS, this.config.OPEN_INTEREST_POLL_INTERVAL_MS * 2));
     const oiFresh = fresh('oi', Math.max(EVENT_STALE_MS, this.config.OPEN_INTEREST_POLL_INTERVAL_MS * 2));
     const clockHealthy = this.clockDriftMs === undefined || Math.abs(this.clockDriftMs) < 15_000;
     const dataQuality = this.rollingState.refreshDataQuality(now);
@@ -394,7 +426,13 @@ export class BinanceCollector {
     marketType: MarketType,
   ) {
     client.on('event', (event: BinanceNormalizedEvent) => {
-      void this.handleWsEvent(marketType, event);
+      void this.handleWsEvent(marketType, event).catch((error) => {
+        log('warn', 'websocket event handler failed', {
+          marketType,
+          eventType: event.eventType,
+          error: error instanceof Error ? error.message : 'unknown error',
+        });
+      });
     });
     client.on('connected', () => {
       const everConnectedBefore = marketType === 'spot' ? this.spotEverConnected : this.futuresEverConnected;
@@ -449,7 +487,8 @@ export class BinanceCollector {
   }
 
   private async handleWsEvent(marketType: MarketType, event: BinanceNormalizedEvent) {
-    switch (event.eventType) {
+    const eventType = normalizeEventType(event.eventType);
+    switch (eventType) {
       case 'aggTrade':
         await this.handleAggTrade(marketType, event);
         break;
@@ -462,6 +501,9 @@ export class BinanceCollector {
       case 'markPriceUpdate':
         if (marketType === 'futures') await this.handleMarkPrice(event);
         break;
+      case 'bookTicker':
+        if (marketType === 'futures') await this.handleBookTicker(event);
+        break;
       default:
         break;
     }
@@ -473,12 +515,18 @@ export class BinanceCollector {
     const payload = event.payload as AggTradePayload;
     const price = Number(payload.p);
     const quantity = Number(payload.q);
+    if (!Number.isFinite(price) || !Number.isFinite(quantity) || (payload.a == null && payload.t == null)) {
+      throw new Error(`invalid aggTrade payload for ${marketType}`);
+    }
     const notional = price * quantity;
     const buyerMaker = Boolean(payload.m);
     const aggressorSide = classifyAggressor(buyerMaker);
     const tradeTimeMs = Number(payload.T ?? event.exchangeTimestamp);
+    const tradeId = payload.a ?? payload.t!;
     const instrumentId = marketType === 'spot' ? this.spotInstrumentId : this.futuresInstrumentId;
 
+    // Mark stream freshness before persistence so a DB hiccup doesn't leave health dark.
+    this.markStream(marketType === 'spot' ? 'spot_trades' : 'futures_trades');
     this.metrics.tradesReceived += 1;
 
     if (this.config.ENABLE_RAW_TRADE_STORAGE && this.db && instrumentId) {
@@ -486,7 +534,7 @@ export class BinanceCollector {
         .insert(rawTrades)
         .values({
           instrumentId,
-          aggregateTradeId: BigInt(payload.a),
+          aggregateTradeId: BigInt(tradeId),
           tradeTime: new Date(tradeTimeMs),
           price: String(price),
           quantity: String(quantity),
@@ -506,7 +554,7 @@ export class BinanceCollector {
         receivedTimestamp: new Date(event.receivedTimestamp).toISOString(),
         connectionId: event.connectionId,
         payload: {
-          aggregateTradeId: payload.a,
+          aggregateTradeId: tradeId,
           price: String(price),
           quantity: String(quantity),
           notional: String(notional),
@@ -518,7 +566,7 @@ export class BinanceCollector {
 
     const closedBuckets = this.flowAggregator.onTrade({
       marketType,
-      aggregateTradeId: payload.a,
+      aggregateTradeId: tradeId,
       tradeTimeMs,
       price,
       quantity,
@@ -531,7 +579,6 @@ export class BinanceCollector {
     const kinematics = marketType === 'spot' ? this.spotPriceKinematics : this.futuresPriceKinematics;
     updatePriceKinematics(kinematics, price, tradeTimeMs);
     this.rollingState.updateTradeTick(marketType, price, tradeTimeMs, this.flowAggregator.getCvd(marketType));
-    this.markStream(marketType === 'spot' ? 'spot_trades' : 'futures_trades');
 
     const oneSecondDelta = this.flowAggregator.getDelta(EngineThresholds.flowBucketIntervalsMs['1s'], marketType, tradeTimeMs);
     if (Math.abs(oneSecondDelta) * price >= this.config.LARGE_TRADE_NOTIONAL_USD) {
@@ -592,11 +639,12 @@ export class BinanceCollector {
 
   private async handleForceOrder(event: BinanceNormalizedEvent) {
     const payload = event.payload as ForceOrderPayload;
-    const order = payload.o;
-    if (!order) return;
+    const order = payload.o ?? payload;
     const side = order.S;
-    const price = Number(order.ap || order.p);
+    if (side !== 'BUY' && side !== 'SELL') return;
+    const price = Number(('ap' in order && order.ap) || order.p);
     const quantity = Number(order.q);
+    if (!Number.isFinite(price) || !Number.isFinite(quantity)) return;
     const notional = price * quantity;
     const eventTimeMs = Number(order.T ?? event.exchangeTimestamp);
 
@@ -991,6 +1039,27 @@ export class BinanceCollector {
         nextFundingAt: new Date(funding.nextFundingTime),
       })
       .onConflictDoNothing();
+
+    // Mark-price WS is unavailable on some network paths — REST premiumIndex keeps `mark` fresh.
+    this.rollingState.updateMarkPrice(Number(funding.markPrice), funding.time, basisBps);
+    this.markStream('mark');
+  }
+
+  private async handleBookTicker(event: BinanceNormalizedEvent) {
+    const payload = event.payload as BookTickerPayload;
+    const bid = Number(payload.b);
+    const ask = Number(payload.a);
+    if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0) return;
+    const mid = (bid + ask) / 2;
+    const atMs = Number(payload.E ?? payload.T ?? event.exchangeTimestamp);
+    const spotPrice = this.rollingState.spotPrice;
+    const basisBps = spotPrice ? ((mid - spotPrice) / spotPrice) * 10_000 : null;
+    // Use mid as a mark-price proxy when the dedicated mark stream is silent.
+    if (!this.streams.mark.lastEventAt || Date.now() - this.streams.mark.lastEventAt > 2_000) {
+      this.rollingState.updateMarkPrice(mid, atMs, basisBps);
+      this.markStream('mark');
+    }
+    this.rollingState.updateTradeTick('futures', mid, atMs, this.flowAggregator.getCvd('futures'));
   }
 
   private async handleMarkPrice(event: BinanceNormalizedEvent) {
