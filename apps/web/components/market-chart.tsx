@@ -13,6 +13,7 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import type { ChartLevels } from '../lib/evaluation';
+import { DATA_REFRESH_EVENT } from '../lib/data-refresh';
 
 const timeframes = ['1m', '5m', '15m', '1h', '4h', '1d'] as const;
 type Timeframe = (typeof timeframes)[number];
@@ -314,9 +315,12 @@ export function MarketChart({
 
     void load();
     const timer = window.setInterval(() => void load(), 30_000);
+    const onManualRefresh = () => void load();
+    window.addEventListener(DATA_REFRESH_EVENT, onManualRefresh);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      window.removeEventListener(DATA_REFRESH_EVENT, onManualRefresh);
       chart.remove();
       chartRef.current = null;
     };

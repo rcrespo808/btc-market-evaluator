@@ -115,11 +115,26 @@ export class RealtimeClient {
     return this.status;
   }
 
-  /** Asks the server to resend a full snapshot (e.g. after a suspected gap). */
+  /**
+   * Asks the server to resend a full snapshot (e.g. after a suspected gap).
+   * If the socket is not open, kicks an immediate reconnect so the next
+   * connection delivers a fresh snapshot.
+   */
   resync(): void {
     if (this.socket?.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify({ type: 'resync' }));
+      return;
     }
+    this.attempt = 0;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.socket) {
+      this.socket.close();
+      return;
+    }
+    void this.connect();
   }
 
   onMessage(listener: RealtimeListener): () => void {

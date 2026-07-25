@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   CollectorHealthSnapshot,
   DataQualitySnapshot,
@@ -104,8 +104,12 @@ export function useRealtime(): RealtimeState & { resync: () => void } {
     };
   }, []);
 
+  const resync = useCallback(() => {
+    clientRef.current?.resync();
+  }, []);
+
   return {
     ...state,
-    resync: () => clientRef.current?.resync(),
+    resync,
   };
 }

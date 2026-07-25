@@ -1,8 +1,11 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useCallback, useState, useTransition } from 'react';
 import { StatusDot } from '@bme/ui';
 import type { Evaluation } from '../lib/evaluation';
+import { requestDataRefresh } from '../lib/data-refresh';
 import { useRealtime } from '../lib/use-realtime';
 
 const money = (value: number) =>
@@ -33,7 +36,11 @@ const connectionCopy: Record<string, { label: string; tone: 'positive' | 'warnin
 };
 
 export function DashboardHeader({ evaluation }: { evaluation: Evaluation }) {
+  const router = useRouter();
   const realtime = useRealtime();
+  const { resync } = realtime;
+  const [pending, startTransition] = useTransition();
+  const [refreshing, setRefreshing] = useState(false);
   const spot = realtime.ticker?.spotPrice != null ? Number(realtime.ticker.spotPrice) : evaluation.spot;
   const futures = realtime.ticker?.futuresPrice != null ? Number(realtime.ticker.futuresPrice) : evaluation.futures;
   const mark = realtime.ticker?.markPrice != null ? Number(realtime.ticker.markPrice) : evaluation.mark;
@@ -43,6 +50,18 @@ export function DashboardHeader({ evaluation }: { evaluation: Evaluation }) {
     : evaluation.dataQuality;
   const evaluatedAt = realtime.marketState?.evaluatedAt ?? evaluation.evaluatedAt;
   const connection = connectionCopy[realtime.status] ?? connectionCopy.closed!;
+  const busy = refreshing || pending;
+
+  const handleRefresh = useCallback(() => {
+    if (busy) return;
+    setRefreshing(true);
+    resync();
+    requestDataRefresh();
+    startTransition(() => {
+      router.refresh();
+    });
+    window.setTimeout(() => setRefreshing(false), 800);
+  }, [busy, resync, router]);
 
   return (
     <section className="instrument-header" aria-label="Market instrument summary">
@@ -59,9 +78,21 @@ export function DashboardHeader({ evaluation }: { evaluation: Evaluation }) {
         <StatusDot tone={qualityTone(dataQuality.state)} label={`Data quality · ${dataQuality.state}`} />
         <StatusDot tone={connection.tone} label={`Realtime · ${connection.label}`} />
         <span>Last evaluation {relativeTime(evaluatedAt)}</span>
-        <Link href="/system-health" className="header-status-link">
-          System health <span aria-hidden>→</span>
-        </Link>
+        <div className="header-status-actions">
+          <button
+            type="button"
+            className="header-refresh"
+            onClick={handleRefresh}
+            disabled={busy}
+            aria-busy={busy}
+            title="Pull a fresh market snapshot and reload evaluations"
+          >
+            {busy ? 'Refreshing…' : 'Refresh'}
+          </button>
+          <Link href="/system-health" className="header-status-link">
+            System health <span aria-hidden>→</span>
+          </Link>
+        </div>
       </div>
     </section>
   );
