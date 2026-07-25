@@ -40,6 +40,11 @@ BEGIN
     ])
   LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
-    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated', t);
+    -- REVOKE only when PostgREST roles exist (Supabase / auth shim). Skip quietly
+    -- on bare Postgres so ENABLE RLS still applies.
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon')
+       AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+      EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated', t);
+    END IF;
   END LOOP;
 END $$;
