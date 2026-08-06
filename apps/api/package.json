@@ -19,7 +19,7 @@
     "@bme/shared-types": "workspace:*",
     "@fastify/cors": "^10.0.1",
     "@fastify/helmet": "^12.0.1",
-    "@fastify/rate-limit": "^10.1.0",
+    "@fastify/rate-limit": "^11.2.0",
     "@fastify/swagger": "^9.4.0",
     "@fastify/swagger-ui": "^5.2.0",
     "@fastify/websocket": "^11.0.0",
