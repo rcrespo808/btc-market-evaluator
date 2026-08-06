@@ -61,7 +61,7 @@ importers:
         version: 11.3.0
       drizzle-orm:
         specifier: ^0.38.3
-        version: 0.38.4(@types/react@19.2.17)(postgres@3.4.9)(react@19.2.8)
+        version: 0.38.4(@types/react@19.2.18)(postgres@3.4.9)(react@19.2.8)
       fastify:
         specifier: ^5.2.1
         version: 5.10.0
@@ -110,7 +110,7 @@ importers:
         version: link:../../packages/shared-types
       drizzle-orm:
         specifier: ^0.38.3
-        version: 0.38.4(@types/react@19.2.17)(postgres@3.4.9)(react@19.2.8)
+        version: 0.38.4(@types/react@19.2.18)(postgres@3.4.9)(react@19.2.8)
       fastify:
         specifier: ^5.2.1
         version: 5.10.0
@@ -171,11 +171,11 @@ importers:
         specifier: ^22.10.5
         version: 22.20.1
       '@types/react':
-        specifier: ^19.0.3
-        version: 19.2.17
+        specifier: ^19.2.18
+        version: 19.2.18
       '@types/react-dom':
         specifier: ^19.0.2
-        version: 19.2.3(@types/react@19.2.17)
+        version: 19.2.3(@types/react@19.2.18)
       typescript:
         specifier: ^5.7.2
         version: 5.9.3
@@ -228,7 +228,7 @@ importers:
     dependencies:
       drizzle-orm:
         specifier: ^0.38.3
-        version: 0.38.4(@types/react@19.2.17)(postgres@3.4.9)(react@19.2.8)
+        version: 0.38.4(@types/react@19.2.18)(postgres@3.4.9)(react@19.2.8)
       postgres:
         specifier: ^3.4.5
         version: 3.4.9
@@ -288,8 +288,8 @@ importers:
         version: 19.2.8
     devDependencies:
       '@types/react':
-        specifier: ^19.0.0
-        version: 19.2.17
+        specifier: ^19.2.18
+        version: 19.2.18
       typescript:
         specifier: ^5.7.2
         version: 5.9.3
@@ -1329,8 +1329,8 @@ packages:
     peerDependencies:
       '@types/react': ^19.2.0
 
-  '@types/react@19.2.17':
-    resolution: {integrity: sha512-MXfmqaVPEVgkBT/aY0aGCkRWWtByiYQXo3xdQ8r5RzuFrPiRn8Gar2tQdXSUQ2GKV3bkXckek89V8wQBY2Q/Aw==}
+  '@types/react@19.2.18':
+    resolution: {integrity: sha512-AnzbBERsrLKtk2XSfTbYRLjQPdy116Sty4q+T+Bp3IC4l6jNBvreVPAHmpq9qhXQM7CXZPjLVmGMw9sy+hxQ3w==}
 
   '@types/web-push@3.6.4':
     resolution: {integrity: sha512-GnJmSr40H3RAnj0s34FNTcJi1hmWFV5KXugE0mYWnYhgTAHLJ/dJKAwDmvPJYMke0RplY2XE9LnM4hqSqKIjhQ==}
@@ -2826,11 +2826,11 @@ snapshots:
     dependencies:
       undici-types: 6.21.0
 
-  '@types/react-dom@19.2.3(@types/react@19.2.17)':
+  '@types/react-dom@19.2.3(@types/react@19.2.18)':
     dependencies:
-      '@types/react': 19.2.17
+      '@types/react': 19.2.18
 
-  '@types/react@19.2.17':
+  '@types/react@19.2.18':
     dependencies:
       csstype: 3.2.3
 
@@ -2972,9 +2972,9 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  drizzle-orm@0.38.4(@types/react@19.2.17)(postgres@3.4.9)(react@19.2.8):
+  drizzle-orm@0.38.4(@types/react@19.2.18)(postgres@3.4.9)(react@19.2.8):
     optionalDependencies:
-      '@types/react': 19.2.17
+      '@types/react': 19.2.18
       postgres: 3.4.9
       react: 19.2.8
 
